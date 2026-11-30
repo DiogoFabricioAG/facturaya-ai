@@ -23,6 +23,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
@@ -362,5 +363,181 @@ class DespatchFlowTest extends TestCase
         $this->getJson('/api/despatches')->assertOk()->assertJsonCount(1, 'data')
             ->assertJsonPath('data.0.invoice_number', 'F001-00000001')->assertJsonPath('data.0.customer.ruc', '20222222222')
             ->assertJsonMissingPath('data.0.invoice')->assertJsonMissingPath('data.0.xml_path');
+    }
+
+    /** Motivo 14 (venta sujeta a confirmación del comprador): no invoice, declared recipient. */
+    private function payload14(string $key = 'guide-14-fixture-1', array $recipient = []): array
+    {
+        $payload = $this->payload($key);
+        unset($payload['invoice_id']);
+
+        return [...$payload, 'reason_code' => '14',
+            'recipient' => [...['document_type' => '6', 'document_number' => '20555555555', 'name' => 'Comprador ficticio SAC'], ...$recipient]];
+    }
+
+    private function confirmation(array $guide): array
+    {
+        return ['confirmed' => true, 'confirmation_digest' => $guide['confirmation_digest']];
+    }
+
+    public function test_reason_14_draft_is_created_without_invoice_and_returns_reason_code_and_recipient(): void
+    {
+        $data = $this->postJson('/api/despatches', $this->payload14())->assertCreated()
+            ->assertJsonPath('data.status', 'draft')->assertJsonPath('data.reason_code', '14')
+            ->assertJsonPath('data.payload.reason_code', '14')
+            ->assertJsonPath('data.payload.recipient', ['document_type' => '6', 'document_number' => '20555555555', 'name' => 'Comprador ficticio SAC'])
+            ->assertJsonPath('data.invoice_number', null)->assertJsonPath('data.customer.name', 'Comprador ficticio SAC')
+            ->assertJsonPath('data.document_type', '09')->assertJsonPath('data.transport_mode', '02')->json('data');
+        $this->assertNull(Despatch::findOrFail($data['id'])->invoice_id);
+        $this->postJson('/api/despatches', $this->payload14('guide-14-dni', ['document_type' => '1', 'document_number' => '12345678', 'name' => 'Persona ficticia']))
+            ->assertCreated()->assertJsonPath('data.reason_code', '14')->assertJsonPath('data.customer.ruc', null)
+            ->assertJsonPath('data.customer.document_number', '12345678');
+        $this->postJson('/api/despatches', [...$this->payload('guide-01-explicit'), 'reason_code' => '01'])
+            ->assertCreated()->assertJsonPath('data.reason_code', '01');
+    }
+
+    public function test_reason_14_rejects_invoice_id(): void
+    {
+        $this->postJson('/api/despatches', [...$this->payload14(), 'invoice_id' => $this->invoice->id])
+            ->assertUnprocessable()->assertJsonValidationErrors('invoice_id');
+        $this->assertSame(0, Despatch::count());
+    }
+
+    public function test_reason_14_requires_recipient(): void
+    {
+        $missing = $this->payload14();
+        unset($missing['recipient']);
+        $this->postJson('/api/despatches', $missing)->assertUnprocessable()->assertJsonValidationErrors('recipient');
+        $cases = [
+            'bad document type' => ['document_type' => '4', 'document_number' => '123456789'],
+            'ruc with 8 digits' => ['document_type' => '6', 'document_number' => '12345678'],
+            'dni with 11 digits' => ['document_type' => '1', 'document_number' => '20555555555'],
+            'non numeric' => ['document_type' => '1', 'document_number' => '1234567A'],
+            'empty name' => ['name' => ''],
+            'long name' => ['name' => str_repeat('A', 256)],
+        ];
+        foreach ($cases as $label => $recipient) {
+            $this->postJson('/api/despatches', $this->payload14('guide-14-'.md5($label), $recipient))->assertUnprocessable();
+        }
+        $extra = $this->payload14('guide-14-extra');
+        $extra['recipient']['address'] = 'Otra dirección';
+        $this->postJson('/api/despatches', $extra)->assertUnprocessable();
+        $this->postJson('/api/despatches', [...$this->payload(), 'recipient' => $this->payload14()['recipient']])->assertUnprocessable();
+        $this->assertSame(0, Despatch::count());
+    }
+
+    public function test_unknown_reason_code_is_rejected_and_reason_01_still_requires_invoice_id(): void
+    {
+        foreach (['02', '1', 'venta', '', null] as $code) {
+            $this->postJson('/api/despatches', [...$this->payload('guide-code-'.md5((string) $code)), 'reason_code' => $code])->assertUnprocessable();
+        }
+        $without = $this->payload();
+        unset($without['invoice_id']);
+        $this->postJson('/api/despatches', $without)->assertUnprocessable()->assertJsonValidationErrors('invoice_id');
+        $this->postJson('/api/despatches', [...$without, 'reason_code' => '01'])->assertUnprocessable()->assertJsonValidationErrors('invoice_id');
+    }
+
+    public function test_reason_14_xml_has_code_14_the_motivo_description_the_recipient_and_no_related_document(): void
+    {
+        $data = $this->postJson('/api/despatches', $this->payload14('guide-14-xml', ['name' => 'Comprador & ficticio']))->assertCreated()->json('data');
+        $this->postJson('/api/despatches/'.$data['id'].'/issue', $this->confirmation($data))->assertOk()->assertJsonPath('data.status', 'pending');
+        $xml = Storage::disk('local')->get(Despatch::findOrFail($data['id'])->xml_path);
+        $document = new DOMDocument;
+        $this->assertTrue($document->loadXML($xml));
+        $xp = new DOMXPath($document);
+        $xp->registerNamespace('cac', 'urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2');
+        $xp->registerNamespace('cbc', 'urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2');
+        $this->assertSame('09', $xp->evaluate('string(//cbc:DespatchAdviceTypeCode)'));
+        $this->assertSame('14', $xp->evaluate('string(//cbc:HandlingCode)'));
+        $this->assertSame('Venta sujeta a confirmación del comprador', $xp->evaluate('string(//cbc:HandlingInstructions)'));
+        $this->assertSame('02', $xp->evaluate('string(//cbc:TransportModeCode)'));
+        $this->assertStringContainsString('20555555555', $xml);
+        $this->assertStringContainsString('Comprador &amp; ficticio', $xml);
+        $this->assertSame(0.0, $xp->evaluate('count(//cac:AdditionalDocumentReference)'));
+        $this->assertStringNotContainsString('F001-', $xml);
+        Http::assertNothingSent();
+    }
+
+    public function test_reason_14_issue_goes_through_confirmation_digest_and_cannot_be_issued_without_it(): void
+    {
+        $data = $this->postJson('/api/despatches', $this->payload14('guide-14-issue'))->assertCreated()->json('data');
+        $path = '/api/despatches/'.$data['id'].'/issue';
+        $this->postJson($path, ['confirmation_digest' => $data['confirmation_digest']])->assertUnprocessable();
+        $this->postJson($path, ['confirmed' => true])->assertUnprocessable();
+        $this->postJson($path, ['confirmed' => true, 'confirmation_digest' => str_repeat('0', 64)])->assertConflict();
+        $this->assertSame(0, InvoiceSequence::count());
+        $this->assertSame('draft', Despatch::findOrFail($data['id'])->status);
+        $this->postJson($path, $this->confirmation($data))->assertOk()->assertJsonPath('data.status', 'pending');
+        $this->postJson($path, $this->confirmation($data))->assertOk()->assertJsonPath('data.status', 'pending');
+        $this->assertSame(2, InvoiceSequence::firstOrFail()->next_number);
+        $this->postJson('/api/despatches/'.$data['id'].'/status')->assertOk()->assertJsonPath('data.status', 'accepted');
+    }
+
+    public function test_digest_changes_when_recipient_changes_and_same_key_and_same_data_returns_the_same_draft(): void
+    {
+        $first = $this->postJson('/api/despatches', $this->payload14('guide-14-digest'))->assertCreated()->json('data');
+        $this->postJson('/api/despatches', $this->payload14('guide-14-digest'))->assertCreated()->assertJsonPath('data.id', $first['id']);
+        $this->assertSame(1, Despatch::count());
+        $this->postJson('/api/despatches', $this->payload14('guide-14-digest', ['name' => 'Otro comprador']))->assertConflict();
+        $this->postJson('/api/despatches', $this->payload14('guide-14-digest', ['document_number' => '20666666666']))->assertConflict();
+        $other = $this->postJson('/api/despatches', $this->payload14('guide-14-digest-2', ['name' => 'Otro comprador']))->assertCreated()->json('data');
+        $this->assertNotSame($first['confirmation_digest'], $other['confirmation_digest']);
+        $this->postJson('/api/despatches/'.$other['id'].'/issue', $this->confirmation($first))->assertConflict();
+        $this->assertSame(0, InvoiceSequence::count());
+    }
+
+    public function test_other_company_cannot_read_or_issue_a_reason_14_guide(): void
+    {
+        $data = $this->postJson('/api/despatches', $this->payload14('guide-14-tenant'))->assertCreated()->json('data');
+        $other = Company::create(['ruc' => '20333333333', 'legal_name' => 'Otra', 'ubigeo' => '150101', 'department' => 'LIMA',
+            'province' => 'LIMA', 'district' => 'LIMA', 'address' => 'Otra dirección', 'sunat_driver' => 'fake', 'sunat_environment' => 'beta', 'active' => true]);
+        $this->withToken(app(CompanyApiTokenService::class)->create($other, 'Otra')['plain_text']);
+        $this->getJson('/api/despatches/'.$data['id'])->assertNotFound();
+        $this->postJson('/api/despatches/'.$data['id'].'/issue', $this->confirmation($data))->assertNotFound();
+        $this->postJson('/api/despatches/'.$data['id'].'/status')->assertNotFound();
+        $this->getJson('/api/despatches')->assertOk()->assertJsonCount(0, 'data');
+        $this->assertSame('draft', Despatch::findOrFail($data['id'])->status);
+    }
+
+    public function test_list_and_show_work_for_guides_without_invoice(): void
+    {
+        $data = $this->postJson('/api/despatches', $this->payload14('guide-14-list'))->assertCreated()->json('data');
+        $this->postJson('/api/despatches', $this->payload('guide-01-list'))->assertCreated();
+        $this->getJson('/api/despatches/'.$data['id'])->assertOk()->assertJsonPath('data.invoice_number', null)
+            ->assertJsonPath('data.reason_code', '14')->assertJsonPath('data.customer.ruc', '20555555555')
+            ->assertJsonPath('data.customer.name', 'Comprador ficticio SAC');
+        $rows = collect($this->getJson('/api/despatches')->assertOk()->assertJsonCount(2, 'data')->json('data'));
+        $without = $rows->firstWhere('reason_code', '14');
+        $this->assertNull($without['invoice_number']);
+        $this->assertSame('Comprador ficticio SAC', $without['customer']['name']);
+        $this->assertSame('F001-00000001', $rows->firstWhere('reason_code', '01')['invoice_number']);
+        $this->getJson('/api/despatch-invoices')->assertOk()->assertJsonCount(1, 'data');
+    }
+
+    public function test_reason_14_does_not_check_dates_against_an_invoice(): void
+    {
+        $this->postJson('/api/despatches', [...$this->payload14('guide-14-dates'), 'issue_date' => '2026-11-01', 'transfer_date' => '2026-11-02'])->assertCreated();
+        $this->postJson('/api/despatches', [...$this->payload14('guide-14-dates-bad'), 'transfer_date' => '2026-11-04'])->assertUnprocessable();
+    }
+
+    public function test_invoice_id_migration_up_and_down(): void
+    {
+        $migration = require base_path('database/migrations/2026_11_30_000001_make_despatch_invoice_nullable.php');
+        $nullable = fn (): bool => (bool) collect(Schema::getColumns('despatches'))->firstWhere('name', 'invoice_id')['nullable'];
+        $this->assertTrue($nullable());
+        $data = $this->postJson('/api/despatches', $this->payload14('guide-14-migration'))->assertCreated()->json('data');
+        try {
+            $migration->down();
+            $this->fail('down() must refuse to run while guides without invoice exist.');
+        } catch (\RuntimeException $error) {
+            $this->assertStringContainsString('sin factura', $error->getMessage());
+        }
+        Despatch::findOrFail($data['id'])->delete();
+        $migration->down();
+        $this->assertFalse($nullable());
+        $this->postJson('/api/despatches', $this->payload('guide-01-after-down'))->assertCreated();
+        $migration->up();
+        $this->assertTrue($nullable());
+        $this->postJson('/api/despatches', $this->payload14('guide-14-after-up'))->assertCreated();
     }
 }

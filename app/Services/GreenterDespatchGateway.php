@@ -36,14 +36,16 @@ class GreenterDespatchGateway
 {
     public function __construct(private readonly CompanyCertificateStore $certificates) {}
 
-    public function build(StoredCompany $company, StoredDespatch $stored, Invoice $invoice): Despatch
+    public function build(StoredCompany $company, StoredDespatch $stored, ?Invoice $invoice): Despatch
     {
         $p = $stored->payload;
         // Greenter templates mix raw CDATA and XML text. Escape each context explicitly.
         $cdata = static fn (string $s): string => str_replace(']]>', ']]]]><![CDATA[>', $s);
         $text = static fn (string $s): string => htmlspecialchars($s, ENT_XML1 | ENT_QUOTES, 'UTF-8');
         $date = static fn (string $s): DateTime => new DateTime($s.' 12:00:00', new DateTimeZone('America/Lima'));
-        $shipment = (new Shipment)->setCodTraslado('01')->setDesTraslado('Venta')->setModTraslado('02')
+        $unconfirmed = ($p['reason_code'] ?? '01') === '14';
+        $shipment = (new Shipment)->setCodTraslado($unconfirmed ? '14' : '01')
+            ->setDesTraslado($unconfirmed ? 'Venta sujeta a confirmación del comprador' : 'Venta')->setModTraslado('02')
             ->setFecTraslado($date($p['transfer_date']))->setPesoTotal((float) $p['weight_kg'])->setUndPesoTotal('KGM')
             ->setPartida(new Direction($p['origin']['ubigeo'], $text($p['origin']['address'])))
             ->setLlegada(new Direction($p['destination']['ubigeo'], $text($p['destination']['address'])));
@@ -55,16 +57,24 @@ class GreenterDespatchGateway
                     ->setNombres($text($p['driver']['first_name']))->setApellidos($text($p['driver']['last_name']))->setLicencia($p['driver']['license'])]);
         }
 
-        return (new Despatch)->setVersion('2022')->setTipoDoc('09')->setSerie($stored->series)->setCorrelativo((string) $stored->correlative)
+        // Motivo 14 has no invoice: the recipient is the declared one and there is no related document.
+        $recipient = $unconfirmed
+            ? (new Client)->setTipoDoc($p['recipient']['document_type'])->setNumDoc($p['recipient']['document_number'])->setRznSocial($cdata($p['recipient']['name']))
+            : (new Client)->setTipoDoc('6')->setNumDoc($invoice->draft->customer_ruc)->setRznSocial($cdata($invoice->draft->customer_name));
+        $despatch = (new Despatch)->setVersion('2022')->setTipoDoc('09')->setSerie($stored->series)->setCorrelativo((string) $stored->correlative)
             ->setFechaEmision(new DateTime($p['issue_date'].' '.($stored->updated_at?->timezone('America/Lima')->format('H:i:s') ?? now('America/Lima')->format('H:i:s')), new DateTimeZone('America/Lima')))
             ->setCompany((new Company)->setRuc($company->ruc)->setRazonSocial($cdata($company->legal_name)))
-            ->setDestinatario((new Client)->setTipoDoc('6')->setNumDoc($invoice->draft->customer_ruc)->setRznSocial($cdata($invoice->draft->customer_name)))
-            ->setAddDocs([(new AdditionalDoc)->setTipo('01')->setTipoDesc('Factura')->setNro($text($invoice->number))->setEmisor($company->ruc)])
+            ->setDestinatario($recipient)
             ->setEnvio($shipment)->setDetails(array_map(fn (array $item, int $index) => (new DespatchDetail)
             ->setCodigo('ITEM-'.($index + 1))->setDescripcion($cdata($item['description']))->setUnidad($item['unit'])->setCantidad((float) $item['quantity']), $p['items'], array_keys($p['items'])));
+        if (! $unconfirmed) {
+            $despatch->setAddDocs([(new AdditionalDoc)->setTipo('01')->setTipoDesc('Factura')->setNro($text($invoice->number))->setEmisor($company->ruc)]);
+        }
+
+        return $despatch;
     }
 
-    public function xml(StoredCompany $company, StoredDespatch $guide, Invoice $invoice): string
+    public function xml(StoredCompany $company, StoredDespatch $guide, ?Invoice $invoice): string
     {
         $xml = (new DespatchBuilder(['autoescape' => false]))->build($this->build($company, $guide, $invoice));
         $document = new \DOMDocument;

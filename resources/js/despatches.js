@@ -8,6 +8,9 @@ if (document.body.dataset.page === 'despatches') {
     const companyTokenInput = $('#company-token');
     const connectButton = $('#connect-company');
     const invoiceSelect = $('#gre-invoice');
+    const modeSelect = $('#gre-mode');
+    const invoiceBlock = $('#gre-invoice-block');
+    const unconfirmedFields = $('#gre-unconfirmed-fields');
     const categorySelect = $('#gre-vehicle-category');
     const transportFields = $('#gre-transport-fields');
     const itemsBody = $('#gre-items-body');
@@ -149,6 +152,19 @@ if (document.body.dataset.page === 'despatches') {
             : '';
     };
 
+    const isUnconfirmed = () => modeSelect.value === 'unconfirmed';
+
+    // Motivo 14 has no invoice: the recipient and the goods are typed instead of taken from one.
+    const syncMode = () => {
+        const unconfirmed = isUnconfirmed();
+        invoiceBlock.hidden = unconfirmed;
+        invoiceSelect.disabled = unconfirmed;
+        unconfirmedFields.hidden = !unconfirmed;
+        unconfirmedFields.disabled = !unconfirmed;
+        if (unconfirmed) invoiceSelect.value = '';
+        renderRecipient();
+    };
+
     const syncTransportFields = () => {
         const other = categorySelect.value === 'other';
         transportFields.hidden = !other;
@@ -177,10 +193,11 @@ if (document.body.dataset.page === 'despatches') {
     };
 
     const transportText = (payload) => {
+        const motive = payload.reason_code === '14' ? 'Venta sujeta a confirmación del comprador' : 'Venta';
         const category = payload.vehicle_category || 'other';
-        if (CATEGORY[category]) return `Venta · transporte privado · ${CATEGORY[category]}`;
+        if (CATEGORY[category]) return `${motive} · transporte privado · ${CATEGORY[category]}`;
         const driver = payload.driver || {};
-        return `Venta · transporte privado · placa ${payload.vehicle?.plate || '—'} · conductor ${driver.first_name || ''} ${driver.last_name || ''} (DNI ${driver.dni || '—'}, licencia ${driver.license || '—'})`;
+        return `${motive} · transporte privado · placa ${payload.vehicle?.plate || '—'} · conductor ${driver.first_name || ''} ${driver.last_name || ''} (DNI ${driver.dni || '—'}, licencia ${driver.license || '—'})`;
     };
 
     const renderGuide = (guide) => {
@@ -195,13 +212,17 @@ if (document.body.dataset.page === 'despatches') {
             : `Guía ${guideNumber(guide) || guide.series}`;
         $('#gre-empty').hidden = true;
         $('#gre-review').hidden = false;
+        const unconfirmed = guide.reason_code === '14';
+        $('#review-unconfirmed-note').hidden = !unconfirmed;
         $('#review-customer').textContent = guide.customer?.name || 'Cliente de la factura';
-        $('#review-customer-ruc').textContent = guide.customer?.ruc ? `RUC ${guide.customer.ruc}` : '';
+        $('#review-customer-ruc').textContent = unconfirmed
+            ? `${guide.customer?.document_type === '1' ? 'DNI' : 'RUC'} ${guide.customer?.document_number || ''}`
+            : (guide.customer?.ruc ? `RUC ${guide.customer.ruc}` : '');
         $('#review-environment').textContent = guide.is_demo
             ? 'Simulación local: no se envía a SUNAT'
             : `Emisor RUC ${company?.ruc || ''} · SUNAT ${guide.environment === 'production' ? 'producción' : guide.environment}`;
         $('#review-number').textContent = guideNumber(guide) || `${guide.series} · número al emitir`;
-        $('#review-invoice').textContent = guide.invoice_number || '—';
+        $('#review-invoice').textContent = guide.invoice_number || (unconfirmed ? 'Sin factura (venta por confirmar)' : '—');
         $('#review-issue-date').textContent = payload.issue_date || '—';
         $('#review-transfer-date').textContent = payload.transfer_date || '—';
         $('#review-transport').textContent = transportText(payload);
@@ -262,7 +283,7 @@ if (document.body.dataset.page === 'despatches') {
             return `<tr>
                 <td><span class="mono-date">${escapeHtml(payload.issue_date || '')}</span></td>
                 <td><strong>${escapeHtml(guideNumber(guide) || 'Sin número')}</strong>${environment}${files ? `<div class="invoice-file-list">${files}</div>` : ''}</td>
-                <td><strong>${escapeHtml(guide.invoice_number || '—')}</strong><small>${escapeHtml(guide.customer?.name || '')}</small></td>
+                <td><strong>${escapeHtml(guide.invoice_number || (guide.reason_code === '14' ? 'Sin factura' : '—'))}</strong><small>${escapeHtml(guide.customer?.name || '')}</small></td>
                 <td><strong>${escapeHtml(payload.destination?.address || '—')}</strong><small>Ubigeo ${escapeHtml(payload.destination?.ubigeo || '—')}</small></td>
                 <td><span class="activity-status status-${escapeHtml(tone)}">${escapeHtml(label)}</span>${guide.status !== 'draft' && guide.message ? `<small class="gre-row-message">${escapeHtml(guide.message)}</small>` : ''}</td>
                 <td>${action}</td>
@@ -300,8 +321,8 @@ if (document.body.dataset.page === 'despatches') {
         itemsBody.innerHTML = '';
         addItemRow();
         itemsTouched = false;
+        syncMode();
         syncTransportFields();
-        renderRecipient();
         clearPreview();
     };
 
@@ -348,9 +369,10 @@ if (document.body.dataset.page === 'despatches') {
         if (items.some((item) => !(Number(item.quantity) > 0))) throw new Error('Cada bien necesita una cantidad mayor que cero.');
         const weight = elements.weight_kg.value.trim().replace(',', '.');
         if (!(Number(weight) > 0)) throw new Error('Indica el peso bruto total en kilogramos.');
+        const unconfirmed = isUnconfirmed();
         const payload = {
             idempotency_key: newKey(),
-            invoice_id: elements.invoice_id.value,
+            ...(unconfirmed ? { reason_code: '14' } : { invoice_id: elements.invoice_id.value }),
             issue_date: elements.issue_date.value,
             transfer_date: elements.transfer_date.value,
             vehicle_category: elements.vehicle_category.value,
@@ -359,6 +381,13 @@ if (document.body.dataset.page === 'despatches') {
             weight_kg: weight,
             items,
         };
+        if (unconfirmed) {
+            const type = elements.recipient_document_type.value;
+            const number = elements.recipient_document_number.value.trim();
+            const digits = type === '6' ? 11 : 8;
+            if (!/^\d+$/.test(number) || number.length !== digits) throw new Error(type === '6' ? 'El RUC debe tener 11 dígitos.' : 'El DNI debe tener 8 dígitos.');
+            payload.recipient = { document_type: type, document_number: number, name: elements.recipient_name.value.trim() };
+        }
         if (payload.vehicle_category === 'other') {
             const plate = elements.plate.value.toUpperCase().replace(/[\s-]/g, '');
             if (!/^[A-Z0-9]{6}$/.test(plate)) throw new Error('La placa debe tener 6 letras o números, sin guion.');
@@ -488,6 +517,7 @@ if (document.body.dataset.page === 'despatches') {
         fillItemsFromInvoice(invoice);
     });
     categorySelect.addEventListener('change', syncTransportFields);
+    modeSelect.addEventListener('change', syncMode);
     form.elements.issue_date.addEventListener('change', () => {
         form.elements.transfer_date.min = form.elements.issue_date.value;
     });
@@ -530,6 +560,7 @@ if (document.body.dataset.page === 'despatches') {
 
     resetDates();
     addItemRow();
+    syncMode();
     syncTransportFields();
 
     const savedCompanyToken = sessionStorage.getItem('facturaya_company_token');
