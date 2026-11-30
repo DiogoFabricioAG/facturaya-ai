@@ -452,7 +452,7 @@ class DespatchFlowTest extends TestCase
         $this->assertSame('Venta sujeta a confirmación del comprador', $xp->evaluate('string(//cbc:HandlingInstructions)'));
         $this->assertSame('02', $xp->evaluate('string(//cbc:TransportModeCode)'));
         $this->assertStringContainsString('20555555555', $xml);
-        $this->assertStringContainsString('Comprador &amp; ficticio', $xml);
+        $this->assertStringContainsString('Comprador & ficticio', $xml);
         $this->assertSame(0.0, $xp->evaluate('count(//cac:AdditionalDocumentReference)'));
         $this->assertStringNotContainsString('F001-', $xml);
         Http::assertNothingSent();

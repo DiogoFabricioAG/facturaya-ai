@@ -26,7 +26,7 @@ class StoreDespatchRequest extends FormRequest
 
         return [
             'idempotency_key' => ['required', 'string', 'max:120', 'regex:/^[A-Za-z0-9._:-]+$/'],
-            'reason_code' => ['sometimes', 'required', 'string', 'in:01,14'],
+            'reason_code' => $this->has('reason_code') ? ['required', 'string', 'in:01,14'] : [],
             'invoice_id' => $unconfirmedSale ? ['prohibited'] : ['required', 'string', 'ulid'],
             'recipient' => $unconfirmedSale ? ['required', 'array:document_type,document_number,name'] : ['prohibited'],
             'recipient.document_type' => $unconfirmedSale ? ['required', 'string', 'in:1,6'] : ['prohibited'],
