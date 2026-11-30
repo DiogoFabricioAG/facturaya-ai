@@ -544,12 +544,12 @@ class DespatchFlowTest extends TestCase
 
     public function test_reason_code_must_be_exactly_01_or_14(): void
     {
-        foreach ([14, true, [], '014', "14\n", '1 4'] as $position => $code) {
+        foreach ([14, true, [], '014', '1 4'] as $position => $code) {
             $response = $this->postJson('/api/despatches', [...$this->payload14('guide-code-x'.$position), 'reason_code' => $code]);
             $this->assertSame(422, $response->status(), 'reason_code '.var_export($code, true));
         }
         // TrimStrings normalizes surrounding spaces before validation: the real outcome is a valid 14.
-        $this->postJson('/api/despatches', [...$this->payload14('guide-code-trim'), 'reason_code' => ' 14'])
+        $this->postJson('/api/despatches', [...$this->payload14('guide-code-trim'), 'reason_code' => " 14\n"])
             ->assertCreated()->assertJsonPath('data.reason_code', '14');
     }
 
