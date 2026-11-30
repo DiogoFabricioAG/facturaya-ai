@@ -541,4 +541,60 @@ class DespatchFlowTest extends TestCase
         $this->assertTrue($nullable());
         $this->postJson('/api/despatches', $this->payload14('guide-14-after-up'))->assertCreated();
     }
+
+    public function test_reason_code_must_be_exactly_01_or_14(): void
+    {
+        foreach ([14, true, [], '014', "14\n", '1 4'] as $position => $code) {
+            $response = $this->postJson('/api/despatches', [...$this->payload14('guide-code-x'.$position), 'reason_code' => $code]);
+            $this->assertSame(422, $response->status(), 'reason_code '.var_export($code, true));
+        }
+        // TrimStrings normalizes surrounding spaces before validation: the real outcome is a valid 14.
+        $this->postJson('/api/despatches', [...$this->payload14('guide-code-trim'), 'reason_code' => ' 14'])
+            ->assertCreated()->assertJsonPath('data.reason_code', '14');
+    }
+
+    public function test_recipient_and_description_reject_characters_xml_cannot_carry(): void
+    {
+        foreach (["Nombre\x0Bmalo", "Nombre\nmalo", "Nombre\rmalo", "Nombre\tmalo", "Nombre\x7Fmalo"] as $position => $name) {
+            $this->postJson('/api/despatches', $this->payload14('guide-name-'.$position, ['name' => $name]))->assertUnprocessable();
+        }
+        $bad = $this->payload14('guide-desc-bad');
+        $bad['items'][0]['description'] = "Bien\x0Bmalo";
+        $this->postJson('/api/despatches', $bad)->assertUnprocessable()->assertJsonValidationErrors('items.0.description');
+        $this->postJson('/api/despatches', [...$this->payload('guide-desc-bad-01'), 'items' => $bad['items']])->assertUnprocessable();
+        $ok = $this->payload14('guide-desc-ok');
+        $ok['items'][0]['description'] = "Bien con espacios\ny salto de línea";
+        $this->postJson('/api/despatches', $ok)->assertCreated();
+        $this->assertSame(0, InvoiceSequence::count());
+    }
+
+    public function test_reason_14_xml_uses_the_recipient_scheme_and_survives_cdata_terminator_in_name(): void
+    {
+        foreach ([['6', '20555555555', 'Comprador ]]> ficticio'], ['1', '12345678', 'Persona ficticia']] as [$type, $number, $name]) {
+            $data = $this->postJson('/api/despatches', $this->payload14('guide-scheme-'.$type, ['document_type' => $type, 'document_number' => $number, 'name' => $name]))
+                ->assertCreated()->json('data');
+            $this->postJson('/api/despatches/'.$data['id'].'/issue', $this->confirmation($data))->assertOk()->assertJsonPath('data.status', 'pending');
+            $document = new DOMDocument;
+            $this->assertTrue($document->loadXML(Storage::disk('local')->get(Despatch::findOrFail($data['id'])->xml_path)));
+            $xp = new DOMXPath($document);
+            $xp->registerNamespace('cac', 'urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2');
+            $xp->registerNamespace('cbc', 'urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2');
+            $this->assertSame($type, $xp->evaluate('string(//cac:DeliveryCustomerParty//cbc:ID/@schemeID)'));
+            $this->assertSame($number, $xp->evaluate('string(//cac:DeliveryCustomerParty//cbc:ID)'));
+            $this->assertSame($name, $xp->evaluate('string(//cac:DeliveryCustomerParty//cbc:RegistrationName)'));
+        }
+    }
+
+    public function test_other_company_cannot_download_files_of_a_reason_14_guide(): void
+    {
+        $data = $this->postJson('/api/despatches', $this->payload14('guide-14-files'))->assertCreated()->json('data');
+        $this->postJson('/api/despatches/'.$data['id'].'/issue', $this->confirmation($data))->assertOk();
+        $this->postJson('/api/despatches/'.$data['id'].'/status')->assertOk()->assertJsonPath('data.status', 'accepted');
+        $this->get('/api/despatches/'.$data['id'].'/files/xml')->assertOk();
+        $other = Company::create(['ruc' => '20333333333', 'legal_name' => 'Otra', 'ubigeo' => '150101', 'department' => 'LIMA',
+            'province' => 'LIMA', 'district' => 'LIMA', 'address' => 'Otra dirección', 'sunat_driver' => 'fake', 'sunat_environment' => 'beta', 'active' => true]);
+        $this->withToken(app(CompanyApiTokenService::class)->create($other, 'Otra')['plain_text']);
+        $this->get('/api/despatches/'.$data['id'].'/files/xml')->assertNotFound();
+        $this->get('/api/despatches/'.$data['id'].'/files/cdr')->assertNotFound();
+    }
 }
