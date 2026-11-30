@@ -70,12 +70,50 @@ final class InternalPurchaseOrderPdfTest extends TestCase
         self::assertStringContainsString('(Monto por confirmar con el proveedor)', $pdf);
     }
 
+    public function test_a_supplier_who_is_a_person_shows_the_dni(): void
+    {
+        $order = $this->order(['supplier' => ['name' => 'Nelson Carrera', 'ruc' => null, 'dni' => '12345678']]);
+
+        $pdf = $this->postJson('/api/internal/purchase-orders/pdf', $order, ['Authorization' => 'Bearer '.self::TOKEN])
+            ->assertOk()->getContent();
+
+        foreach (['(Tipo de documento)', '(DNI)', '(12345678)'] as $text) {
+            self::assertStringContainsString($text, $pdf);
+        }
+        self::assertStringNotContainsString('(RUC)', $pdf);
+    }
+
+    public function test_the_ruc_wins_when_the_supplier_has_both(): void
+    {
+        $order = $this->order(['supplier' => ['name' => 'Textiles Lima S.A.C.', 'ruc' => '20207341241', 'dni' => '12345678']]);
+
+        $pdf = $this->postJson('/api/internal/purchase-orders/pdf', $order, ['Authorization' => 'Bearer '.self::TOKEN])
+            ->assertOk()->getContent();
+
+        self::assertStringContainsString('(20207341241)', $pdf);
+        self::assertStringNotContainsString('(12345678)', $pdf);
+    }
+
+    public function test_a_supplier_without_a_document_keeps_the_dash(): void
+    {
+        $order = $this->order(['supplier' => ['name' => 'Sin documento']]);
+
+        $pdf = $this->postJson('/api/internal/purchase-orders/pdf', $order, ['Authorization' => 'Bearer '.self::TOKEN])
+            ->assertOk()->getContent();
+
+        self::assertStringContainsString('(Tipo de documento)', $pdf);
+        self::assertStringNotContainsString('(DNI)', $pdf);
+        self::assertStringNotContainsString('(RUC)', $pdf);
+    }
+
     public function test_it_requires_the_internal_token_and_a_valid_order(): void
     {
         $this->postJson('/api/internal/purchase-orders/pdf', $this->order())->assertUnauthorized();
         $this->postJson('/api/internal/purchase-orders/pdf', $this->order(['lines' => []]), ['Authorization' => 'Bearer '.self::TOKEN])
             ->assertUnprocessable();
         $this->postJson('/api/internal/purchase-orders/pdf', $this->order(['supplier' => ['name' => 'X', 'ruc' => '123']]), ['Authorization' => 'Bearer '.self::TOKEN])
+            ->assertUnprocessable();
+        $this->postJson('/api/internal/purchase-orders/pdf', $this->order(['supplier' => ['name' => 'X', 'dni' => '1234567']]), ['Authorization' => 'Bearer '.self::TOKEN])
             ->assertUnprocessable();
     }
 }

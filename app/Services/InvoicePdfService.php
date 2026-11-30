@@ -209,7 +209,11 @@ final class InvoicePdfService
         $total = array_sum(array_map(static fn (array $line): int => (int) round((float) $line['quantity'] * (int) $line['unit_price_cents']), $priced));
         $complete = count($priced) === count($order['lines']);
         $supplier = $order['supplier'];
-        $documentNumber = trim((string) ($supplier['ruc'] ?? ''));
+        // A supplier is a company (RUC) or a person (DNI); the RUC wins when both are known.
+        $ruc = trim((string) ($supplier['ruc'] ?? ''));
+        $dni = trim((string) ($supplier['dni'] ?? ''));
+        $documentLabel = $ruc !== '' ? 'RUC' : ($dni !== '' ? 'DNI' : '—');
+        $documentNumber = $ruc !== '' ? $ruc : ($dni !== '' ? $dni : '');
         $number = 'OC-'.str_pad((string) $order['number'], 6, '0', STR_PAD_LEFT);
         $company = $order['company'];
         $deliver = isset($order['deliver_by']) && $order['deliver_by'] !== null ? $this->date((string) $order['deliver_by']) : 'A coordinar';
@@ -235,7 +239,7 @@ final class InvoicePdfService
             'customer_section' => 'DATOS DEL PROVEEDOR',
             'customer_label' => 'Proveedor',
             'customer_name' => trim((string) $supplier['name']) ?: 'Proveedor',
-            'customer_document_label' => $documentNumber !== '' ? 'RUC' : '—',
+            'customer_document_label' => $documentLabel,
             'customer_document_number' => $documentNumber !== '' ? $documentNumber : '—',
             'company_name' => trim((string) ($company['legal_name'] ?? '')) ?: (trim((string) $company['name']) ?: 'Empresa'),
             'company_ruc' => (string) ($company['ruc'] ?? '') ?: '—',
