@@ -27,6 +27,7 @@ final class InternalPurchaseOrderPdfController extends Controller
             'supplier' => ['required', 'array'],
             'supplier.name' => ['required', 'string', 'max:255'],
             'supplier.ruc' => ['nullable', 'string', 'regex:/^\d{11}$/'],
+            'supplier.dni' => ['nullable', 'string', 'regex:/^\d{8}$/'],
             'lines' => ['required', 'array', 'min:1', 'max:200'],
             'lines.*.description' => ['required', 'string', 'max:500'],
             'lines.*.quantity' => ['required', 'numeric', 'gt:0', 'max:99999999'],
