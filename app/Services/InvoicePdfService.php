@@ -42,6 +42,14 @@ final class InvoicePdfService
 
     private const FRAME = [0.24, 0.28, 0.35];
 
+    /** The logo's box in the header, in points; the issuer's data starts to its right. */
+    private const LOGO_BOX_WIDTH = 100.0;
+
+    private const LOGO_BOX_HEIGHT = 76.0;
+
+    /** A logo is a JPEG of at most 200 KB: the bridge validates it too, this is the last line. */
+    private const LOGO_MAX_BYTES = 204800;
+
     /** Right edge of N.º, CANT., DESCRIPCIÓN and P. UNIT.; IMPORTE ends at RIGHT. */
     private const COLUMN_EDGES = [56, 112, 412, 480];
 
@@ -177,6 +185,7 @@ final class InvoicePdfService
             'company_name' => trim((string) ($company['legal_name'] ?? '')) ?: (trim((string) $company['name']) ?: 'Empresa'),
             'company_ruc' => (string) ($company['ruc'] ?? '') ?: '—',
             'company_address' => trim((string) ($company['address'] ?? '')),
+            'logo' => $this->logo($company['logo'] ?? null),
             'conditions_title' => 'CONDICIONES',
             'condition_rows' => [['Validez', 'Hasta el '.$validUntil], ['Precios', 'En soles, IGV incluido']],
             'summary_rows' => $summary,
@@ -244,6 +253,7 @@ final class InvoicePdfService
             'company_name' => trim((string) ($company['legal_name'] ?? '')) ?: (trim((string) $company['name']) ?: 'Empresa'),
             'company_ruc' => (string) ($company['ruc'] ?? '') ?: '—',
             'company_address' => trim((string) ($company['address'] ?? '')),
+            'logo' => $this->logo($company['logo'] ?? null),
             'conditions_title' => 'CONDICIONES',
             'condition_rows' => [['Entrega', $deliver], ['Precios', $complete ? 'En soles, IGV incluido' : 'Por confirmar con el proveedor']],
             'summary_rows' => $summary,
@@ -327,7 +337,7 @@ final class InvoicePdfService
             $streams[] = implode("\n", $page);
         }
 
-        return $this->assemble($streams);
+        return $this->assemble($streams, $data['logo'] ?? null);
     }
 
     /**
@@ -398,26 +408,37 @@ final class InvoicePdfService
     /** @param array<int, string> $commands @param array<string, mixed> $data */
     private function drawHeader(array &$commands, array $data): float
     {
-        $this->text($commands, self::LEFT, 801, 'DATOS DEL EMISOR', 8.5, true, self::INK);
+        // With a logo, it sits on the left of the header and the issuer's data moves to its right.
+        $logo = $data['logo'] ?? null;
+        $x = self::LEFT;
+        if ($logo !== null) {
+            $scale = min(self::LOGO_BOX_WIDTH / $logo['width'], self::LOGO_BOX_HEIGHT / $logo['height']);
+            $width = $logo['width'] * $scale;
+            $height = $logo['height'] * $scale;
+            $commands[] = sprintf('q %.2f 0 0 %.2f %.2f %.2f cm /Im1 Do Q', $width, $height, self::LEFT, 812 - $height - (self::LOGO_BOX_HEIGHT - $height) / 2);
+            $x = self::LEFT + self::LOGO_BOX_WIDTH + 12;
+        }
+        $wrapWidth = 300 - ($x - self::LEFT);
+        $this->text($commands, $x, 801, 'DATOS DEL EMISOR', 8.5, true, self::INK);
         $y = 783;
         $trade = trim((string) ($data['company_trade_name'] ?? ''));
         if ($trade !== '') {
             // The trade name leads, as the business is known; the legal name follows, as SUNAT requires.
-            $this->text($commands, self::LEFT, $y, $this->wrap($trade, 300, 11.5, true)[0], 11.5, true, self::INK);
+            $this->text($commands, $x, $y, $this->wrap($trade, $wrapWidth, 11.5, true)[0], 11.5, true, self::INK);
             $y -= 13;
-            $this->text($commands, self::LEFT, $y, $this->wrap($data['company_name'], 300, 8.5, true)[0], 8.5, true, self::MUTED);
+            $this->text($commands, $x, $y, $this->wrap($data['company_name'], $wrapWidth, 8.5, true)[0], 8.5, true, self::MUTED);
             $y -= 12;
         } else {
-            foreach (array_slice($this->wrap($data['company_name'], 300, 11.5, true), 0, 2) as $line) {
-                $this->text($commands, self::LEFT, $y, $line, 11.5, true, self::INK);
+            foreach (array_slice($this->wrap($data['company_name'], $wrapWidth, 11.5, true), 0, 2) as $line) {
+                $this->text($commands, $x, $y, $line, 11.5, true, self::INK);
                 $y -= 14;
             }
         }
         $y -= 3;
-        $this->text($commands, self::LEFT, $y, 'RUC  '.$data['company_ruc'], 9, false, self::INK);
+        $this->text($commands, $x, $y, 'RUC  '.$data['company_ruc'], 9, false, self::INK);
         $y -= 16;
-        foreach (array_slice($this->wrap($data['company_address'] ?: 'Domicilio fiscal no registrado', 300, 8.5), 0, 2) as $line) {
-            $this->text($commands, self::LEFT, $y, $line, 8.5, false, self::MUTED);
+        foreach (array_slice($this->wrap($data['company_address'] ?: 'Domicilio fiscal no registrado', $wrapWidth, 8.5), 0, 2) as $line) {
+            $this->text($commands, $x, $y, $line, 8.5, false, self::MUTED);
             $y -= 11;
         }
 
@@ -689,8 +710,36 @@ final class InvoicePdfService
         }
     }
 
-    /** @param array<int, string> $streams */
-    private function assemble(array $streams): string
+    /**
+     * Decodes the logo the bridge sends ({mime, data_base64}). Anything that is not a plain 8-bit
+     * grey or RGB JPEG within the size limit is dropped: a document without a logo is better than
+     * no document.
+     *
+     * @return array{bytes: string, width: int, height: int, components: int}|null
+     */
+    private function logo(mixed $logo): ?array
+    {
+        if (! is_array($logo) || ($logo['mime'] ?? null) !== 'image/jpeg' || ! is_string($logo['data_base64'] ?? null)) {
+            return null;
+        }
+        $bytes = base64_decode($logo['data_base64'], true);
+        if ($bytes === false || $bytes === '' || strlen($bytes) > self::LOGO_MAX_BYTES || ! str_starts_with($bytes, "\xFF\xD8\xFF")) {
+            return null;
+        }
+        $info = @getimagesizefromstring($bytes);
+        if ($info === false || $info[2] !== IMAGETYPE_JPEG || ($info['bits'] ?? 8) !== 8 || ! in_array($info['channels'] ?? 0, [1, 3], true)
+            || $info[0] < 1 || $info[1] < 1 || max($info[0], $info[1]) > 1200) {
+            return null;
+        }
+
+        return ['bytes' => $bytes, 'width' => $info[0], 'height' => $info[1], 'components' => $info['channels']];
+    }
+
+    /**
+     * @param array<int, string> $streams
+     * @param array{bytes: string, width: int, height: int, components: int}|null $logo
+     */
+    private function assemble(array $streams, ?array $logo = null): string
     {
         $objects = [
             1 => '<< /Type /Catalog /Pages 2 0 R >>',
@@ -699,12 +748,18 @@ final class InvoicePdfService
             4 => '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>',
         ];
         $references = [];
+        $imageObject = 5 + (count($streams) * 2);
+        $xObjects = $logo !== null ? sprintf(' /XObject << /Im1 %d 0 R >>', $imageObject) : '';
         foreach ($streams as $index => $stream) {
             $pageObject = 5 + ($index * 2);
             $references[] = $pageObject.' 0 R';
-            $objects[$pageObject] = sprintf('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents %d 0 R >>',
-                self::PAGE_WIDTH, self::PAGE_HEIGHT, $pageObject + 1);
+            $objects[$pageObject] = sprintf('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Resources << /Font << /F1 3 0 R /F2 4 0 R >>%s >> /Contents %d 0 R >>',
+                self::PAGE_WIDTH, self::PAGE_HEIGHT, $xObjects, $pageObject + 1);
             $objects[$pageObject + 1] = '<< /Length '.strlen($stream)." >>\nstream\n".$stream."\nendstream";
+        }
+        if ($logo !== null) {
+            $objects[$imageObject] = sprintf('<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /%s /BitsPerComponent 8 /Filter /DCTDecode /Length %d >>',
+                $logo['width'], $logo['height'], $logo['components'] === 1 ? 'DeviceGray' : 'DeviceRGB', strlen($logo['bytes']))."\nstream\n".$logo['bytes']."\nendstream";
         }
         $objects[2] = '<< /Type /Pages /Kids ['.implode(' ', $references).'] /Count '.count($streams).' >>';
         ksort($objects);
