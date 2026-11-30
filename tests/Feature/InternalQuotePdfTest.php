@@ -62,6 +62,47 @@ final class InternalQuotePdfTest extends TestCase
         self::assertStringNotContainsString('SUNAT', $pdf);
     }
 
+    public function test_the_logo_is_drawn_in_the_quote_header_and_keeps_the_issuer_data(): void
+    {
+        $quote = $this->quote();
+        $quote['company']['logo'] = ['mime' => 'image/jpeg', 'data_base64' => InternalPurchaseOrderPdfTest::LOGO_GRAY];
+
+        $pdf = $this->postJson('/api/internal/quotes/pdf', $quote, ['Authorization' => 'Bearer '.self::TOKEN])->assertOk()->getContent();
+
+        foreach (['/Subtype /Image', '/Filter /DCTDecode', '/Im1 Do', '(DATOS DEL EMISOR)', '(COT-000007)', '(RIMAC, LIMA)'] as $text) {
+            self::assertStringContainsString($text, $pdf);
+        }
+        preg_match('/startxref\n(\d+)\n%%EOF$/', $pdf, $start);
+        preg_match_all('/^(\d{10}) 00000 n $/m', substr($pdf, (int) $start[1]), $offsets);
+        foreach ($offsets[1] as $index => $offset) {
+            self::assertStringStartsWith(($index + 1).' 0 obj', substr($pdf, (int) $offset, 12));
+        }
+    }
+
+    public function test_a_quote_without_a_logo_or_with_a_bad_one_has_no_image(): void
+    {
+        $headers = ['Authorization' => 'Bearer '.self::TOKEN];
+        $plain = $this->postJson('/api/internal/quotes/pdf', $this->quote(), $headers)->assertOk()->getContent();
+        self::assertStringNotContainsString('/Subtype /Image', $plain);
+
+        $bad = $this->quote();
+        $bad['company']['logo'] = ['mime' => 'image/jpeg', 'data_base64' => base64_encode('not an image at all')];
+        $pdf = $this->postJson('/api/internal/quotes/pdf', $bad, $headers)->assertOk()->getContent();
+        self::assertStringNotContainsString('/Subtype /Image', $pdf);
+        self::assertStringContainsString('(COT-000007)', $pdf);
+    }
+
+    public function test_a_quote_logo_over_the_limit_or_with_another_mime_is_rejected(): void
+    {
+        $headers = ['Authorization' => 'Bearer '.self::TOKEN];
+        $big = $this->quote();
+        $big['company']['logo'] = ['mime' => 'image/jpeg', 'data_base64' => str_repeat('A', 273_069)];
+        $this->postJson('/api/internal/quotes/pdf', $big, $headers)->assertUnprocessable();
+        $png = $this->quote();
+        $png['company']['logo'] = ['mime' => 'image/png', 'data_base64' => InternalPurchaseOrderPdfTest::LOGO_GRAY];
+        $this->postJson('/api/internal/quotes/pdf', $png, $headers)->assertUnprocessable();
+    }
+
     public function test_it_requires_the_internal_token_and_a_valid_quote(): void
     {
         $this->postJson('/api/internal/quotes/pdf', $this->quote())->assertUnauthorized();

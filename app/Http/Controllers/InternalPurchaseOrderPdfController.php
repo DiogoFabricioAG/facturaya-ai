@@ -21,6 +21,10 @@ final class InternalPurchaseOrderPdfController extends Controller
             'company.legal_name' => ['nullable', 'string', 'max:255'],
             'company.ruc' => ['nullable', 'string', 'regex:/^\d{11}$/'],
             'company.address' => ['nullable', 'string', 'max:500'],
+            // A JPEG of at most 200 KB (273 068 base64 characters); the service re-checks it.
+            'company.logo' => ['nullable', 'array'],
+            'company.logo.mime' => ['required_with:company.logo', 'string', 'in:image/jpeg'],
+            'company.logo.data_base64' => ['required_with:company.logo', 'string', 'max:273068'],
             'number' => ['required', 'integer', 'min:1', 'max:99999999'],
             'issue_date' => ['required', 'date_format:Y-m-d'],
             'deliver_by' => ['nullable', 'date_format:Y-m-d'],

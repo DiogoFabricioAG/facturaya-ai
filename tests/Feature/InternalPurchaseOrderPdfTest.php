@@ -106,6 +106,91 @@ final class InternalPurchaseOrderPdfTest extends TestCase
         self::assertStringNotContainsString('(RUC)', $pdf);
     }
 
+    public const LOGO_GRAY = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAoHBwgHBgoICAgLCgoLDhgQDg0NDh0VFhEYIx8lJCIfIiEmKzcvJik0KSEiMEExNDk7Pj4+JS5ESUM8SDc9Pjv/wAALCAAeACgBAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/APX4ovs3k21tbwxWkcRUBDt8vGAqqoGNuM9xjA4OeCKL7N5NtbW8MVpHEVAQ7fLxgKqqBjbjPcYwODngii+zeTbW1vDFaRxFQEO3y8YCqqgY24z3GMDg54Iovs3k21tbwxWkcRUBDt8vGAqqoGNuM9xjA4OeCKL7N5NtbW8MVpHEVAQ7fLxgKqqBjbjPcYwODngii+zeTbW1vDFaRxFQEO3y8YCqqgY24z3GMDg54Iovs3k21tbwxWkcRUBDt8vGAqqoGNuM9xjA4OeCKL7N5NtbW8MVpHEVAQ7fLxgKqqBjbjPcYwODngii+zeTbW1vDFaRxFQEO3y8YCqqgY24z3GMDg54Iovs3k21tbwxWkcRUBDt8vGAqqoGNuM9xjA4OeCKL7N5NtbW8MVpHEVAQ7fLxgKqqBjbjPcYwODngii+zeTbW1vDFaRxFQEO3y8YCqqgY24z3GMDg54Iovs3k21tbwxWkcRUBDt8vGAqqoGNuM9xjA4OeCKL7N5NtbW8MVpHEVAQ7fLxgKqqBjbjPcYwODngii+zeTbW1vDFaRxFQEO3y8YCqqgY24z3GMDg54Iovs3k21tbwxWkcRUBDt8vGAqqoGNuM9xjA4OeCKL7N5NtbW8MVpHEVAQ7fLxgKqqBjbjPcYwODngii+zeTbW1vDFaRxFQEO3y8YCqqgY24z3GMDg54Iovs3k21tbwxWkcRUBDt8vGAqqoGNuM9xjA4OeCKL7N5NtbW8MVpHEVAQ7fLxgKqqBjbjPcYwODnj//2Q==';
+
+    private const LOGO_RGB = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAoHBwgHBgoICAgLCgoLDhgQDg0NDh0VFhEYIx8lJCIfIiEmKzcvJik0KSEiMEExNDk7Pj4+JS5ESUM8SDc9Pjv/2wBDAQoLCw4NDhwQEBw7KCIoOzs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozv/wAARCAAeACgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD2COP7P5NvbwRR2sce0BTt2YwFVVAxjGe4xgcHPBHH9n8m3t4Io7WOPaAp27MYCqqgYxjPcYwODngjj+z+Tb28EUdrHHtAU7dmMBVVQMYxnuMYHBzwRx/Z/Jt7eCKO1jj2gKduzGAqqoGMYz3GMDg54ACOP7P5NvbwRR2sce0BTt2YwFVVAxjGe4xgcHPBHH9n8m3t4Io7WOPaAp27MYCqqgYxjPcYwODngjj+z+Tb28EUdrHHtAU7dmMBVVQMYxnuMYHBzwRx/Z/Jt7eCKO1jj2gKduzGAqqoGMYz3GMDg54ACOP7P5NvbwRR2sce0BTt2YwFVVAxjGe4xgcHPBRHH9n8m3t4Io7WOPaAp27MYCqqgYxjPcYwODngoAI4/s/k29vBFHaxx7QFO3ZjAVVUDGMZ7jGBwc8Ecf2fybe3gijtY49oCnbsxgKqqBjGM9xjA4OeCOP7P5NvbwRR2sce0BTt2YwFVVAxjGe4xgcHPBHH9n8m3t4Io7WOPaAp27MYCqqgYxjPcYwODngAI4/s/k29vBFHaxx7QFO3ZjAVVUDGMZ7jGBwc8Ecf2fybe3gijtY49oCnbsxgKqqBjGM9xjA4OeCOP7P5NvbwRR2sce0BTt2YwFVVAxjGe4xgcHPBHH9n8m3t4Io7WOPaAp27MYCqqgYxjPcYwODngAI4/s/k29vBFHaxx7QFO3ZjAVVUDGMZ7jGBwc8FEcf2fybe3gijtY49oCnbsxgKqqBjGM9xjA4OeCgD/9k=';
+
+    private const LOGO_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC';
+
+    /** @return array<string, mixed> */
+    private function withLogo(string $base64, string $mime = 'image/jpeg'): array
+    {
+        $order = $this->order();
+        $order['company']['logo'] = ['mime' => $mime, 'data_base64' => $base64];
+
+        return $order;
+    }
+
+    /** @param array<string, mixed> $order */
+    private function pdf(array $order): string
+    {
+        return $this->postJson('/api/internal/purchase-orders/pdf', $order, ['Authorization' => 'Bearer '.self::TOKEN])
+            ->assertOk()->getContent();
+    }
+
+    /** Every xref entry must point at its object: an image stream is binary and easy to miscount. */
+    private function assertXrefIsConsistent(string $pdf): void
+    {
+        preg_match('/startxref\n(\d+)\n%%EOF$/', $pdf, $start);
+        self::assertNotEmpty($start);
+        self::assertStringStartsWith('xref', substr($pdf, (int) $start[1], 4));
+        preg_match_all('/^(\d{10}) 00000 n $/m', substr($pdf, (int) $start[1]), $offsets);
+        self::assertNotEmpty($offsets[1]);
+        foreach ($offsets[1] as $index => $offset) {
+            self::assertStringStartsWith(($index + 1).' 0 obj', substr($pdf, (int) $offset, 12));
+        }
+    }
+
+    public function test_a_grey_jpeg_logo_is_drawn_in_the_header(): void
+    {
+        $pdf = $this->pdf($this->withLogo(self::LOGO_GRAY));
+
+        foreach (['/Subtype /Image', '/Filter /DCTDecode', '/ColorSpace /DeviceGray', '/XObject << /Im1', '/Im1 Do', '/Width 40 /Height 30'] as $text) {
+            self::assertStringContainsString($text, $pdf);
+        }
+        self::assertStringContainsString(base64_decode(self::LOGO_GRAY), $pdf);
+        // The issuer's data still reads, now to the right of the logo.
+        self::assertStringContainsString('(DATOS DEL EMISOR)', $pdf);
+        self::assertStringContainsString('(OC-000003)', $pdf);
+        $this->assertXrefIsConsistent($pdf);
+    }
+
+    public function test_an_rgb_jpeg_logo_uses_the_rgb_color_space(): void
+    {
+        $pdf = $this->pdf($this->withLogo(self::LOGO_RGB));
+
+        self::assertStringContainsString('/ColorSpace /DeviceRGB', $pdf);
+        $this->assertXrefIsConsistent($pdf);
+    }
+
+    public function test_without_a_logo_there_is_no_image_and_the_layout_is_unchanged(): void
+    {
+        $pdf = $this->pdf($this->order());
+
+        self::assertStringNotContainsString('/Subtype /Image', $pdf);
+        self::assertStringNotContainsString('/XObject', $pdf);
+        self::assertStringNotContainsString('/Im1 Do', $pdf);
+        $this->assertXrefIsConsistent($pdf);
+    }
+
+    public function test_a_logo_that_is_not_a_plain_jpeg_is_dropped_but_the_document_still_comes_out(): void
+    {
+        foreach ([self::LOGO_PNG, base64_encode('not an image at all'), base64_encode("\xFF\xD8\xFF".str_repeat('x', 40))] as $bad) {
+            $pdf = $this->pdf($this->withLogo($bad));
+
+            self::assertStringNotContainsString('/Subtype /Image', $pdf);
+            self::assertStringContainsString('(ORDEN DE COMPRA)', $pdf);
+        }
+    }
+
+    public function test_a_logo_with_another_mime_or_over_the_limit_is_rejected(): void
+    {
+        $headers = ['Authorization' => 'Bearer '.self::TOKEN];
+        $this->postJson('/api/internal/purchase-orders/pdf', $this->withLogo(self::LOGO_GRAY, 'image/png'), $headers)->assertUnprocessable();
+        $this->postJson('/api/internal/purchase-orders/pdf', $this->withLogo(str_repeat('A', 273_069)), $headers)->assertUnprocessable();
+        $this->postJson('/api/internal/purchase-orders/pdf', $this->withLogo(''), $headers)->assertUnprocessable();
+    }
+
     public function test_it_requires_the_internal_token_and_a_valid_order(): void
     {
         $this->postJson('/api/internal/purchase-orders/pdf', $this->order())->assertUnauthorized();
