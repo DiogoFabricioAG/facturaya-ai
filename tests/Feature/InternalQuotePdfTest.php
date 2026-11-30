@@ -89,7 +89,7 @@ final class InternalQuotePdfTest extends TestCase
         $bad['company']['logo'] = ['mime' => 'image/jpeg', 'data_base64' => base64_encode('not an image at all')];
         $pdf = $this->postJson('/api/internal/quotes/pdf', $bad, $headers)->assertOk()->getContent();
         self::assertStringNotContainsString('/Subtype /Image', $pdf);
-        self::assertStringContainsString('(COTIZACIÓN)', $pdf);
+        self::assertStringContainsString('(COT-000007)', $pdf);
     }
 
     public function test_a_quote_logo_over_the_limit_or_with_another_mime_is_rejected(): void
