@@ -20,10 +20,17 @@ final class DespatchService
     {
         return DB::transaction(function () use ($company, $input): Despatch {
             $company = Company::query()->lockForUpdate()->findOrFail($company->id);
-            $invoice = $this->invoice($company, $input['invoice_id']);
-            abort_if($input['issue_date'] < $invoice->draft->issue_date->format('Y-m-d'), 422, 'La guía no puede tener una fecha anterior a su factura.');
             $payload = $input;
             unset($payload['idempotency_key']);
+            if (($payload['reason_code'] ?? '01') === '14') {
+                // Venta sujeta a confirmación: no invoice; the declared recipient is part of the confirmed payload.
+                $invoice = null;
+                unset($payload['invoice_id']);
+            } else {
+                unset($payload['reason_code'], $payload['recipient']); // 01 keeps its original payload and digest.
+                $invoice = $this->invoice($company, $input['invoice_id']);
+                abort_if($input['issue_date'] < $invoice->draft->issue_date->format('Y-m-d'), 422, 'La guía no puede tener una fecha anterior a su factura.');
+            }
             if (in_array($payload['vehicle_category'] ?? null, ['M1', 'L'], true)) {
                 unset($payload['vehicle'], $payload['driver']);
             }
@@ -37,7 +44,7 @@ final class DespatchService
                 return $existing;
             }
 
-            return Despatch::create(['company_id' => $company->id, 'invoice_id' => $invoice->id,
+            return Despatch::create(['company_id' => $company->id, 'invoice_id' => $invoice?->id,
                 'environment' => $company->sunat_environment, 'driver' => $company->sunat_driver,
                 'fiscal_revision' => $company->fiscal_revision ?? 0, 'gre_revision' => $company->gre_revision ?? 0,
                 'idempotency_key' => $input['idempotency_key'], 'confirmation_digest' => $digest, 'payload' => $payload, 'status' => 'draft', 'series' => 'T001']);
@@ -55,7 +62,7 @@ final class DespatchService
                 return false; // Replay never sends a second time, including unknown outcomes.
             }
             $this->assertConfiguration($company, $guide);
-            $this->invoice($company, $guide->invoice_id);
+            $guide->invoice_id && $this->invoice($company, $guide->invoice_id);
             abort_if($guide->payload['transfer_date'] < now('America/Lima')->format('Y-m-d'), 422, 'La fecha de traslado ya pasó; prepara y revisa una nueva guía.');
             $guide->update(['status' => 'processing', 'correlative' => $this->sequences->next($company, $guide->series, $guide->environment)]);
 
@@ -66,7 +73,7 @@ final class DespatchService
         }
         $sent = false;
         try {
-            $xml = $this->gateway->xml($company, $guide, $this->invoice($company, $guide->invoice_id));
+            $xml = $this->gateway->xml($company, $guide, $guide->invoice_id ? $this->invoice($company, $guide->invoice_id) : null);
             $directory = 'companies/'.$company->id.'/despatches/'.$guide->id;
             $path = $directory.'/'.$company->ruc.'-09-'.$guide->series.'-'.$guide->correlative.'.xml';
             if (! Storage::disk('local')->put($path, $xml)) {

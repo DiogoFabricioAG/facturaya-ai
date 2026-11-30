@@ -70,6 +70,14 @@
 
             <section class="workspace" aria-label="Nueva guía de remisión">
                 <form id="guide-form" class="capture-panel gre-form">
+                    <label class="field gre-mode">
+                        <span>Tipo de guía</span>
+                        <select id="gre-mode" name="mode">
+                            <option value="invoice">Con factura: venta ya facturada</option>
+                            <option value="unconfirmed">Sin factura: venta por confirmar</option>
+                        </select>
+                    </label>
+                    <div id="gre-invoice-block">
                     <div class="section-heading">
                         <span class="section-number">1</span>
                         <div><h2>¿Qué factura respalda el traslado?</h2><p>El destinatario de la guía es el cliente de esa factura.</p></div>
@@ -87,6 +95,22 @@
                         <small id="gre-recipient-ruc"></small>
                         <small id="gre-recipient-guides" class="summary-company" hidden></small>
                     </div>
+                    </div>
+                    <fieldset id="gre-unconfirmed-fields" class="gre-transport" hidden disabled>
+                        <legend>Destinatario y venta por confirmar</legend>
+                        <p class="field-help" id="gre-unconfirmed-note">Esta guía no reemplaza la factura. Cuando el cliente confirme la compra, emite la factura.</p>
+                        <div class="form-grid">
+                            <label class="field">
+                                <span>Tipo de documento</span>
+                                <select name="recipient_document_type" required>
+                                    <option value="6">RUC</option>
+                                    <option value="1">DNI</option>
+                                </select>
+                            </label>
+                            <label class="field"><span>Número de documento</span><input name="recipient_document_number" inputmode="numeric" pattern="[0-9]{8}|[0-9]{11}" maxlength="11" placeholder="20123456789" autocomplete="off" required><small class="field-help">RUC de 11 dígitos o DNI de 8.</small></label>
+                            <label class="field field-wide"><span>Nombre o razón social del destinatario</span><input name="recipient_name" maxlength="255" autocomplete="off" required></label>
+                        </div>
+                    </fieldset>
 
                     <div class="divider"></div>
                     <div class="section-heading compact">
@@ -168,6 +192,7 @@
                         <p>Completa el formulario y pulsa “Revisar guía”. Aquí verás exactamente lo que se enviará a SUNAT.</p>
                     </div>
                     <div id="gre-review" class="gre-review" hidden>
+                        <p id="review-unconfirmed-note" class="field-help" hidden>Esta guía no reemplaza la factura. Cuando el cliente confirme la compra, emite la factura.</p>
                         <div class="client-summary">
                             <span>Destinatario</span>
                             <strong id="review-customer"></strong>

@@ -39,6 +39,22 @@ Fechas ISO completas; traslado no anterior a emisión; emisión no anterior a fa
 
 Respuesta `{"data": {...}}`: `id`, `confirmation_digest`, `payload`, `status: draft`, `series`, `is_demo`, `document_type`, `reason_code`, `transport_mode`. El destinatario es el cliente de la factura. La misma clave y datos devuelve el mismo borrador; cambiar datos con la misma clave da 409. Las revisiones se crean con nueva clave; los borradores son inmutables.
 
+## Guía sin factura: motivo 14, venta sujeta a confirmación del comprador
+
+La GRE electrónica no exige documento relacionado. Para el motivo 14 del catálogo 20 de SUNAT («Venta sujeta a confirmación del comprador») `POST /api/despatches` acepta `reason_code`:
+
+- Ausente o `"01"`: igual que antes (`invoice_id` obligatorio; destinatario, documento relacionado y fecha mínima salen de la factura).
+- `"14"`: `invoice_id` está prohibido y se exige `recipient`: `{"document_type": "6" | "1", "document_number": "...", "name": "..."}`. RUC de 11 dígitos o DNI de 8; nombre de 1 a 255 caracteres; no se admiten otras claves. El resto del payload no cambia (fechas, partida, llegada, peso, categoría de vehículo, vehículo y conductor, hasta 100 bienes), salvo que no hay factura contra la cual comparar la fecha de emisión.
+- Cualquier otro `reason_code` responde 422.
+
+Respuesta: igual que antes, con `reason_code` (`"01"` o `"14"`) y `recipient` dentro de `payload`, de modo que forma parte del `confirmation_digest`. Para guías sin factura `invoice_number` es null y `customer` sale del destinatario (`ruc` solo si es RUC, más `document_type`, `document_number` y `name`). `GET /api/despatch-invoices` no cambia.
+
+Hacia SUNAT: `codTraslado` 14, descripción «Venta sujeta a confirmación del comprador», destinatario con `recipient`, **sin documento relacionado**; mismo transporte privado y serie T001. Idempotencia, digest y las reglas de no reenviar son las de siempre.
+
+Límites: no reemplaza la factura. Cuando el comprador confirma la compra hay que emitir la factura aparte; esta API no vincula la guía con la factura posterior. Solo `invoice_id` pasó a ser anulable (migración `2026_11_30_000001`; su `down()` falla si existen guías sin factura).
+
+En `/guias`, la opción «Sin factura: venta por confirmar» pide tipo y número de documento y nombre del destinatario, y los bienes escritos a mano, y muestra la nota: «Esta guía no reemplaza la factura. Cuando el cliente confirme la compra, emite la factura.»
+
 ## Confirmar y consultar
 
 - Mostrar todos los datos, destinatario y ambiente, y pedir confirmación explícita mediante botón.

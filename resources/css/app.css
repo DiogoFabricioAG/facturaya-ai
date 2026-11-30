@@ -574,6 +574,7 @@ footer { min-height: 74px; display: flex; align-items: center; justify-content: 
 [hidden] { display: none !important; }
 
 /* Guías de remisión */
+.gre-mode { margin-bottom: 22px; }
 .gre-recipient { margin-top: 16px; }
 .gre-transport { min-width: 0; margin: 22px 0 0; padding: 0; border: 0; }
 .gre-transport legend { margin-bottom: 14px; font-size: 12px; font-weight: 800; }

@@ -115,10 +115,15 @@ class DespatchController extends Controller
     private function present(Despatch $guide): array
     {
         $invoice = $guide->invoice;
+        $recipient = $guide->payload['recipient'] ?? null;
+        $customer = $invoice?->draft ? ['ruc' => $invoice->draft->customer_ruc, 'name' => $invoice->draft->customer_name] : null;
+        if ($recipient) {
+            $customer = ['ruc' => $recipient['document_type'] === '6' ? $recipient['document_number'] : null,
+                'document_type' => $recipient['document_type'], 'document_number' => $recipient['document_number'], 'name' => $recipient['name']];
+        }
 
         return [...Arr::except($guide->toArray(), ['invoice']), 'is_demo' => $guide->driver === 'fake',
-            'document_type' => '09', 'reason_code' => '01', 'transport_mode' => '02',
-            'invoice_number' => $invoice?->number,
-            'customer' => $invoice?->draft ? ['ruc' => $invoice->draft->customer_ruc, 'name' => $invoice->draft->customer_name] : null];
+            'document_type' => '09', 'reason_code' => $guide->payload['reason_code'] ?? '01', 'transport_mode' => '02',
+            'invoice_number' => $invoice?->number, 'customer' => $customer];
     }
 }
