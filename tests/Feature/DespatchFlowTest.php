@@ -429,7 +429,8 @@ class DespatchFlowTest extends TestCase
     public function test_unknown_reason_code_is_rejected_and_reason_01_still_requires_invoice_id(): void
     {
         foreach (['02', '1', 'venta', '', null] as $code) {
-            $this->postJson('/api/despatches', [...$this->payload('guide-code-'.md5((string) $code)), 'reason_code' => $code])->assertUnprocessable();
+            $response = $this->postJson('/api/despatches', [...$this->payload('guide-code-'.md5((string) $code)), 'reason_code' => $code]);
+            $this->assertSame(422, $response->status(), 'reason_code '.var_export($code, true));
         }
         $without = $this->payload();
         unset($without['invoice_id']);
