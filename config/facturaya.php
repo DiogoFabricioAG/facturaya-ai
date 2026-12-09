@@ -21,6 +21,11 @@ return [
         'default_environment' => env('SUNAT_DEFAULT_ENVIRONMENT', 'beta'),
     ],
 
+    'idempotency' => [
+        // Vigencia de las claves Idempotency-Key de emisión (horas). 168 h = 7 días.
+        'ttl_hours' => (int) env('IDEMPOTENCY_TTL_HOURS', 168),
+    ],
+
     'ruc_lookup' => [
         'api_peru_url' => env('RUC_LOOKUP_API_PERU_URL', 'https://api.apiperu.dev/ruc'),
         'api_peru_token' => env('RUC_LOOKUP_API_PERU_TOKEN'),

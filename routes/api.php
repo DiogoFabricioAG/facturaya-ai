@@ -55,7 +55,7 @@ Route::middleware('company.auth')->group(function (): void {
     Route::get('/despatches', [DespatchController::class, 'index']);
     Route::post('/despatches', [DespatchController::class, 'store']);
     Route::get('/despatches/{despatch}', [DespatchController::class, 'show']);
-    Route::post('/despatches/{despatch}/issue', [DespatchController::class, 'issue']);
+    Route::post('/despatches/{despatch}/issue', [DespatchController::class, 'issue'])->middleware('idempotent');
     Route::post('/despatches/{despatch}/status', [DespatchController::class, 'refresh']);
     Route::get('/despatches/{despatch}/files/{type}', [DespatchController::class, 'file'])->whereIn('type', ['xml', 'cdr']);
     Route::get('/company', fn (CompanyContext $context) => new CompanyResource($context->company()));
@@ -67,9 +67,9 @@ Route::middleware('company.auth')->group(function (): void {
     Route::post('/invoice-drafts/import', [InvoiceDraftController::class, 'store']);
     Route::get('/invoice-drafts/{invoiceDraft}', [InvoiceDraftController::class, 'show']);
     Route::put('/invoice-drafts/{invoiceDraft}', [InvoiceDraftController::class, 'update']);
-    Route::post('/invoice-drafts/{invoiceDraft}/issue', [InvoiceController::class, 'store']);
+    Route::post('/invoice-drafts/{invoiceDraft}/issue', [InvoiceController::class, 'store'])->middleware('idempotent');
     Route::post('/fiscal-previews', [FiscalPreviewController::class, 'store']);
-    Route::post('/fiscal-operations/issue', [FiscalOperationController::class, 'issue']);
+    Route::post('/fiscal-operations/issue', [FiscalOperationController::class, 'issue'])->middleware('idempotent');
     Route::get('/fiscal-operations/{operationId}', [FiscalOperationController::class, 'show']);
     Route::post('/fiscal-operations/{operationId}/reconcile', [FiscalOperationController::class, 'reconcile']);
     Route::get('/fiscal-operations/{operationId}/files/{type}', [FiscalOperationController::class, 'file'])
@@ -82,7 +82,7 @@ Route::middleware('company.auth')->group(function (): void {
     Route::get('/issued-documents', [IssuedDocumentController::class, 'index']);
     Route::get('/reports/monthly', [IssuedDocumentController::class, 'monthly']);
     Route::get('/invoices/{invoice}/credit-notes', [CreditNoteController::class, 'index']);
-    Route::post('/invoices/{invoice}/credit-notes', [CreditNoteController::class, 'store']);
+    Route::post('/invoices/{invoice}/credit-notes', [CreditNoteController::class, 'store'])->middleware('idempotent');
     Route::get('/credit-notes/{creditNote}/files/{type}', [CreditNoteController::class, 'file'])
         ->whereIn('type', ['xml', 'cdr'])
         ->name('api.credit-notes.file');
