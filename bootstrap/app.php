@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Middleware\AuthenticateCompany;
+use App\Http\Middleware\EnforceIdempotency;
 use App\Http\Middleware\RequirePlatformAdmin;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -21,6 +22,7 @@ return Application::configure(basePath: dirname(__DIR__))
 
         $middleware->alias([
             'company.auth' => AuthenticateCompany::class,
+            'idempotent' => EnforceIdempotency::class,
             'platform.admin' => RequirePlatformAdmin::class,
         ]);
     })
