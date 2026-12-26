@@ -27,6 +27,9 @@ class CreditNoteResource extends JsonResource
                 'igv' => $this->igv,
                 'total' => $this->total,
             ],
+            // New terms set by a reason 13 note.
+            'outstanding_amount' => $this->outstanding_amount,
+            'installments' => $this->installments ?? [],
             'items' => $this->whenLoaded('items', fn () => $this->items->map(fn ($item) => [
                 'id' => $item->id,
                 'invoice_draft_item_id' => $item->invoice_draft_item_id,

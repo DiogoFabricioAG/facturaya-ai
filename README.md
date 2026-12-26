@@ -243,7 +243,7 @@ Requieren un token `fya_...`.
 | `GET` | `/api/invoices/{id}/files/xml` | Descarga XML propio |
 | `GET` | `/api/invoices/{id}/files/cdr` | Descarga CDR propio |
 | `GET` | `/api/invoices/{id}/credit-notes` | Lista notas vinculadas |
-| `POST` | `/api/invoices/{id}/credit-notes` | Emite una nota de crédito; admite `Idempotency-Key` |
+| `POST` | `/api/invoices/{id}/credit-notes` | Emite una nota de crédito ([motivos y campos](docs/contracts/credit-notes.md)); admite `Idempotency-Key` |
 | `GET` | `/api/credit-notes/{id}/files/{xml|cdr}` | Descarga archivos de la nota |
 
 Un token de la empresa A obtiene `404` al intentar acceder a recursos de la empresa B. Las dos pueden usar `F001-00000001` porque los correlativos y restricciones son por empresa.

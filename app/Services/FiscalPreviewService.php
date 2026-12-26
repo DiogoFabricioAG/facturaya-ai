@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Http\Requests\StoreCreditNoteRequest;
 use App\Models\Company;
 use App\Models\FiscalPreview;
 use App\Models\Invoice;
@@ -88,6 +89,7 @@ final class FiscalPreviewService
 
             $hasActiveCreditNote = $originInvoice->creditNotes()
                 ->whereIn('status', ['processing', 'accepted'])
+                ->where('reason_code', '!=', StoreCreditNoteRequest::PAYMENT_TERMS_REASON)
                 ->exists();
             if ($hasActiveCreditNote) {
                 $this->fail(409, 'origin_already_has_active_credit_note');

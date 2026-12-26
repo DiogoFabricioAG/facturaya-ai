@@ -96,6 +96,10 @@ XML;
             return "  <CreditNoteLine quantity=\"{$item->quantity}\" total=\"{$item->line_total}\">{$description}</CreditNoteLine>";
         })->implode("\n");
 
+        $terms = $creditNote->outstanding_amount === null ? '' : '  <PaymentTerms>'.htmlspecialchars(json_encode([
+            'outstanding_amount' => $creditNote->outstanding_amount, 'installments' => $creditNote->installments,
+        ], JSON_THROW_ON_ERROR), ENT_XML1)."</PaymentTerms>\n";
+
         return <<<XML
 <?xml version="1.0" encoding="UTF-8"?>
 <CreditNote demo="true">
@@ -105,7 +109,7 @@ XML;
   <TaxableAmount>{$creditNote->subtotal}</TaxableAmount>
   <TaxAmount>{$creditNote->igv}</TaxAmount>
   <PayableAmount>{$creditNote->total}</PayableAmount>
-{$lines}
+{$terms}{$lines}
 </CreditNote>
 XML;
     }

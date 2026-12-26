@@ -192,7 +192,7 @@ class IssuedDocumentController extends Controller
         $draft = $note->invoice?->draft;
 
         return [
-            ...($withItems ? ['items' => $this->items($note->items)] : []),
+            ...($withItems ? ['items' => $this->items($note->items->whereNotNull('invoice_draft_item_id'))] : []),
             'id' => $note->id,
             'kind' => 'credit_note',
             'document_type' => '07',
@@ -207,9 +207,11 @@ class IssuedDocumentController extends Controller
             'subtotal' => (string) $note->subtotal,
             'igv' => (string) $note->igv,
             'total' => (string) $note->total,
+            'reason_code' => $note->reason_code,
             'payment_method' => null,
-            'outstanding_amount' => null,
-            'installments' => [],
+            // Only a reason 13 note carries terms: the balance and installments that replace the invoice's.
+            'outstanding_amount' => $note->outstanding_amount,
+            'installments' => $note->installments ?? [],
             'status' => $note->status,
             'sunat_message' => $note->sunat_message,
             'related_number' => $note->invoice?->number,

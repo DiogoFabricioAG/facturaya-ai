@@ -20,7 +20,7 @@ Los mismos campos se devuelven en `InvoiceDraftResource`. En multipart se usan `
 - Un PUT sin campos de pago conserva los anteriores. Para pasar a contado debe enviar explícitamente `payment_method: contado`, `outstanding_amount: null`, `installments: []`.
 - Una edición inválida revierte metadatos y partidas en la misma transacción. Se vuelve a validar antes de asignar un correlativo y antes de construir el XML Greenter.
 - Greenter genera `Credito`, saldo y `Cuota001...` con moneda/fecha. El PDF descargable añade una página con el cronograma. El XML de simulación es demostrativo y no es UBL fiscal.
-- La migración aditiva asigna contado a datos antiguos; no modifica XML, CDR ni facturas aceptadas. No implementa nota tipo 13 ni regularización de comprobantes anteriores.
+- La migración aditiva asigna contado a datos antiguos; no modifica XML, CDR ni facturas aceptadas. Para cambiar las condiciones de una factura ya aceptada se emite una nota de crédito con motivo 13 ([contrato](contracts/credit-notes.md)).
 - No extender estas condiciones a `/fiscal-previews` o `/fiscal-operations/issue`: son contratos separados, fuera de este corte.
 
 Pruebas: `tests/Feature/InvoicePaymentTermsTest.php`, SQLite en memoria, extracción simulada, XML real construido localmente sin firma ni envío a SUNAT. Incluyen cuota única, anticipo y dos cuotas, persistencia, validación de montos/fechas, rollback y bloqueo previo al correlativo.

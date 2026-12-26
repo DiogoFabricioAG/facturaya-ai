@@ -44,6 +44,16 @@ final class CreditNoteService
             ]);
         }
 
+        $isPaymentTerms = $payload['reason_code'] === StoreCreditNoteRequest::PAYMENT_TERMS_REASON;
+        $amount = $payload['amount'] ?? null;
+
+        // SUNAT observes a global discount (04) on a receipt (rule 4367).
+        if ($payload['reason_code'] === '04' && $invoice->document_type === '03') {
+            throw ValidationException::withMessages([
+                'reason_code' => 'El descuento global no corresponde a boletas; usa el motivo 09, disminución en el valor.',
+            ]);
+        }
+
         $isFull = in_array($payload['reason_code'], StoreCreditNoteRequest::FULL_REASON_CODES, true);
         $requestedItems = $isFull
             ? $invoice->draft->items->map(fn ($item) => [
@@ -53,14 +63,15 @@ final class CreditNoteService
             ])->all()
             : ($payload['items'] ?? []);
 
-        $creditNote = DB::transaction(function () use ($invoice, $payload, $requestedItems, $isFull): CreditNote {
+        $creditNote = DB::transaction(function () use ($invoice, $payload, $requestedItems, $isFull, $isPaymentTerms, $amount): CreditNote {
             $lockedInvoice = Invoice::query()->lockForUpdate()->findOrFail($invoice->id);
             $activeNotes = $lockedInvoice->creditNotes()
                 ->whereIn('status', ['processing', 'accepted'])
                 ->with('items')
                 ->get();
 
-            if ($isFull && $activeNotes->isNotEmpty()) {
+            // A payment terms note (13) is for 0.00: it does not credit anything nor blocks an annulment.
+            if ($isFull && $activeNotes->contains(fn (CreditNote $note): bool => $note->reason_code !== StoreCreditNoteRequest::PAYMENT_TERMS_REASON)) {
                 throw ValidationException::withMessages([
                     'reason_code' => 'La factura ya tiene una nota activa; no puede anularse o devolverse por completo.',
                 ]);
@@ -68,6 +79,7 @@ final class CreditNoteService
 
             $sourceItems = $invoice->draft->items->keyBy('id');
             $creditedQuantities = $activeNotes->flatMap->items
+                ->whereNotNull('invoice_draft_item_id')
                 ->groupBy('invoice_draft_item_id')
                 ->map(fn ($items) => $items->reduce(
                     fn (BigDecimal $sum, $item) => $sum->plus((string) $item->quantity),
@@ -108,7 +120,19 @@ final class CreditNoteService
                 $normalizedItems[] = ['source' => $source];
             }
 
-            $document = $this->calculator->calculateDocument($calculationInput, $invoice->draft->tax_mode);
+            if ($isPaymentTerms) {
+                $document = $this->zeroDocument();
+                $normalizedItems[] = ['source' => null, 'description' => StoreCreditNoteRequest::REASONS[StoreCreditNoteRequest::PAYMENT_TERMS_REASON]];
+            } elseif ($amount !== null) {
+                if (BigDecimal::of($amount)->isLessThanOrEqualTo(0)) {
+                    throw ValidationException::withMessages(['amount' => 'El importe de la nota debe ser mayor que cero.']);
+                }
+                // The agreed amount already includes IGV, whatever tax mode the invoice was typed in.
+                $document = $this->calculator->calculateDocumentFromTotals([['quantity' => '1', 'total_price' => $amount]], 'included');
+                $normalizedItems[] = ['source' => null, 'description' => StoreCreditNoteRequest::REASONS[$payload['reason_code']]];
+            } else {
+                $document = $this->calculator->calculateDocument($calculationInput, $invoice->draft->tax_mode);
+            }
             $alreadyCredited = $activeNotes->reduce(
                 fn (BigDecimal $sum, CreditNote $note) => $sum->plus((string) $note->total),
                 BigDecimal::zero(),
@@ -117,8 +141,12 @@ final class CreditNoteService
 
             if (BigDecimal::of($document['total'])->isGreaterThan($availableTotal)) {
                 throw ValidationException::withMessages([
-                    'items' => 'El importe de la nota supera el saldo disponible de la factura ('.$availableTotal.').',
+                    $amount !== null ? 'amount' : 'items' => 'El importe de la nota supera el saldo disponible de la factura ('.$availableTotal.').',
                 ]);
+            }
+
+            if ($isPaymentTerms) {
+                $this->validatePaymentTerms($invoice, $payload, $availableTotal);
             }
 
             $series = $invoice->document_type === '03'
@@ -137,14 +165,16 @@ final class CreditNoteService
                 'subtotal' => $document['subtotal'],
                 'igv' => $document['igv'],
                 'total' => $document['total'],
+                'outstanding_amount' => $isPaymentTerms ? $payload['outstanding_amount'] : null,
+                'installments' => $isPaymentTerms ? array_values($payload['installments']) : null,
                 'status' => 'processing',
             ]);
 
             foreach ($normalizedItems as $index => $normalized) {
                 $creditNote->items()->create([
-                    'invoice_draft_item_id' => $normalized['source']->id,
+                    'invoice_draft_item_id' => $normalized['source']?->id,
                     'position' => $index + 1,
-                    'description' => $normalized['source']->description,
+                    'description' => $normalized['source']?->description ?? $normalized['description'],
                     ...$document['items'][$index],
                 ]);
             }
@@ -173,5 +203,57 @@ final class CreditNoteService
         }
 
         return $creditNote->fresh(['invoice', 'items']);
+    }
+
+    /**
+     * SUNAT rules for reason 13: only a credit invoice (3259, 3260), a balance within the invoice (3320),
+     * installments that add up to it (3319) and due after the invoice was issued (3321).
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    private function validatePaymentTerms(Invoice $invoice, array $payload, BigDecimal $availableTotal): void
+    {
+        if (($invoice->document_type ?: '01') !== '01' || $invoice->draft->payment_method !== 'credito') {
+            throw ValidationException::withMessages([
+                'reason_code' => 'Las condiciones de pago solo se modifican en facturas emitidas al crédito.',
+            ]);
+        }
+
+        $balance = BigDecimal::of($payload['outstanding_amount']);
+        if ($balance->isLessThanOrEqualTo(0) || $balance->isGreaterThan($availableTotal)) {
+            throw ValidationException::withMessages([
+                'outstanding_amount' => 'El saldo pendiente debe ser mayor que cero y no superar el saldo de la factura ('.$availableTotal.').',
+            ]);
+        }
+
+        $sum = BigDecimal::zero();
+        $previousDate = $invoice->draft->issue_date->format('Y-m-d');
+        foreach ($payload['installments'] as $installment) {
+            if ($installment['due_date'] <= $previousDate) {
+                throw ValidationException::withMessages([
+                    'installments' => 'Los vencimientos deben ser posteriores a la emisión de la factura y estar en orden, sin fechas repetidas.',
+                ]);
+            }
+            if (BigDecimal::of($installment['amount'])->isLessThanOrEqualTo(0)) {
+                throw ValidationException::withMessages(['installments' => 'Cada cuota debe tener un importe mayor que cero.']);
+            }
+            $sum = $sum->plus($installment['amount']);
+            $previousDate = $installment['due_date'];
+        }
+        if (! $sum->isEqualTo($balance)) {
+            throw ValidationException::withMessages(['installments' => 'La suma de las cuotas debe coincidir exactamente con el saldo pendiente.']);
+        }
+    }
+
+    /** @return array{subtotal: string, igv: string, total: string, items: array<int, array<string, string>>} */
+    private function zeroDocument(): array
+    {
+        return [
+            'subtotal' => '0.00', 'igv' => '0.00', 'total' => '0.00',
+            'items' => [[
+                'quantity' => '1.000', 'entered_unit_price' => '0.00', 'unit_value' => '0.000000', 'unit_price_with_igv' => '0.000000',
+                'line_base' => '0.00', 'igv' => '0.00', 'line_total' => '0.00',
+            ]],
+        ];
     }
 }

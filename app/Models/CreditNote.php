@@ -20,6 +20,8 @@ class CreditNote extends Model
             'subtotal' => 'decimal:2',
             'igv' => 'decimal:2',
             'total' => 'decimal:2',
+            'outstanding_amount' => 'decimal:2',
+            'installments' => 'array',
             'sunat_notes' => 'array',
             'issued_at' => 'datetime',
         ];

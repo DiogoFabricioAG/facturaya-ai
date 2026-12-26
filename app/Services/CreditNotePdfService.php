@@ -67,7 +67,7 @@ final class CreditNotePdfService
             'igv' => $this->money($creditNote->igv),
             'total' => $this->money($creditNote->total),
             'items' => $creditNote->items->map(fn ($item): array => [
-                'description' => trim((string) $item->description) ?: 'Concepto',
+                'description' => trim(((string) $item->description ?: 'Concepto').$this->newTerms($creditNote)),
                 'quantity' => number_format((float) $item->quantity, 3, '.', ''),
                 'unit_price' => $this->money($item->unit_price_with_igv ?: $item->entered_unit_price),
                 'total' => $this->money($item->line_total),
@@ -75,6 +75,21 @@ final class CreditNotePdfService
         ];
 
         return $this->makePdf($data);
+    }
+
+    /** The balance and installments a reason 13 note sets; empty for any other reason. */
+    private function newTerms(CreditNote $creditNote): string
+    {
+        if ($creditNote->outstanding_amount === null) {
+            return '';
+        }
+        $text = '. Nuevo saldo pendiente: '.$this->money($creditNote->outstanding_amount).'.';
+        foreach ($creditNote->installments ?? [] as $index => $installment) {
+            $text .= ' Cuota '.($index + 1).': '.$this->money($installment['amount']).', vence el '
+                .date('d/m/Y', strtotime((string) $installment['due_date'])).'.';
+        }
+
+        return $text;
     }
 
     private function money(mixed $value): string
