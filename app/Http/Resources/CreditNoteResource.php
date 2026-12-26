@@ -48,6 +48,7 @@ class CreditNoteResource extends JsonResource
                 'notes' => $this->sunat_notes ?? [],
             ],
             'files' => [
+                'pdf' => $this->status === 'accepted' ? route('api.credit-notes.file', [$this->id, 'pdf']) : null,
                 'xml' => $this->xml_path ? route('api.credit-notes.file', [$this->id, 'xml']) : null,
                 'cdr' => $this->cdr_path ? route('api.credit-notes.file', [$this->id, 'cdr']) : null,
             ],

@@ -272,6 +272,136 @@ final class InvoicePdfService
         ]);
     }
 
+    /**
+     * A credit note laid out like SUNAT's own print: the document it modifies, the new credit terms (reason 13)
+     * or the credited items, and the totals. See CreditNotePdfService for the shape.
+     *
+     * @param array<string, mixed> $note
+     */
+    public function renderCreditNote(array $note): string
+    {
+        $qr = ($note['qr'] ?? null) ? (new QrCodeEncoder)->encode((string) $note['qr']) : null;
+        $floor = $qr ? self::CONTENT_FLOOR_WITH_QR : self::CONTENT_FLOOR;
+        $note['plain_footer'] = true;
+        $note['box_subtitle'] = 'RUC: '.$note['company_ruc'];
+        $pages = [];
+        $commands = [];
+        $y = $this->drawModifiedDocument($commands, $note, $this->drawHeader($commands, $note));
+        $break = function (string $title) use (&$pages, &$commands, $note): float {
+            $pages[] = $commands;
+            $commands = [];
+            $y = $this->drawHeader($commands, $note);
+
+            return $title === '' ? $y : $this->drawItemsHeader($commands, $this->drawSectionBar($commands, $y, $title, ''));
+        };
+
+        if (($note['outstanding'] ?? null) !== null) {
+            $y = $this->drawCreditTerms($commands, $note, $y);
+        } else {
+            $y = $this->drawItemsHeader($commands, $this->drawSectionBar($commands, $y, 'DETALLE', ''));
+            foreach ($note['items'] as $index => $item) {
+                $lines = $this->wrap($item['description'], self::COLUMN_EDGES[2] - self::COLUMN_EDGES[1] - 16, 8.5);
+                $height = max(23, count($lines) * 11 + 12);
+                if ($y - $height < $floor) {
+                    $y = $break('DETALLE (CONTINUACIÓN)');
+                }
+                $y = $this->drawItemRow($commands, $y, $index, $item, $lines, $height);
+            }
+        }
+        $y -= 14;
+        if ($y - count($note['total_rows']) * 17 - 30 < $floor) {
+            $y = $break('');
+        }
+        $this->drawCreditNoteTotals($commands, $note, $y);
+        $pages[] = $commands;
+
+        $streams = [];
+        foreach ($pages as $index => $page) {
+            $this->drawFooter($page, $note, $index + 1, count($pages), $qr);
+            $streams[] = implode("\n", $page);
+        }
+
+        return $this->assemble($streams);
+    }
+
+    /** @param array<int, string> $commands @param array<string, mixed> $note */
+    private function drawModifiedDocument(array &$commands, array $note, float $y): float
+    {
+        $y = $this->drawSectionBar($commands, $y, 'DOCUMENTO QUE MODIFICA', '');
+        $y = $this->drawPairRow($commands, $y, [$note['origin_label'], $note['origin_number']], ['Fecha de emisión', $note['issue_date']]);
+        $y = $this->drawWideRow($commands, $y, 'Señor(es)', $note['customer_name'], true);
+        $y = $this->drawPairRow($commands, $y, [$note['customer_document_label'], $note['customer_document_number']], ['Tipo de moneda', $note['currency_label']]);
+        $y = $this->drawWideRow($commands, $y, 'Tipo de nota', $note['reason_label'], true);
+        $y = $this->drawWideRow($commands, $y, 'Motivo o sustento', $note['reason_description'], false);
+
+        return $y - 12;
+    }
+
+    /** One label and a value across the page, with as many lines as it needs. @param array<int, string> $commands */
+    private function drawWideRow(array &$commands, float $top, string $label, string $value, bool $bold): float
+    {
+        $lines = $this->wrap($value, self::WIDTH - 118, 8.5, $bold);
+        $height = max(20, count($lines) * 11 + 9);
+        $this->strokeRect($commands, self::LEFT, $top - $height, self::WIDTH, $height, self::BORDER, 0.6);
+        $this->text($commands, self::LEFT + 10, $top - 13.5, $label, 8, true, self::INK);
+        foreach ($lines as $index => $line) {
+            $this->text($commands, self::LEFT + 108, $top - 13.5 - $index * 11, $line, 8.5, $bold, self::INK);
+        }
+
+        return $top - $height;
+    }
+
+    /** The new balance and its installments, up to three per row. @param array<int, string> $commands @param array<string, mixed> $note */
+    private function drawCreditTerms(array &$commands, array $note, float $y): float
+    {
+        $installments = $note['installments'];
+        $y = $this->drawSectionBar($commands, $y, 'INFORMACIÓN DEL CRÉDITO', '');
+        $y = $this->drawPairRow($commands, $y, ['Pendiente de pago', $note['outstanding']], ['Total de cuotas', (string) count($installments)]);
+        $columns = min(3, max(1, count($installments)));
+        $rows = (int) ceil(count($installments) / $columns);
+        $width = self::WIDTH / 3;
+        $bottom = $y - 20 - $rows * 17 - 3;
+        for ($column = 0; $column < $columns; $column++) {
+            $left = self::LEFT + $column * $width;
+            $this->fillRect($commands, $left, $y - 20, $width, 20, self::BAR);
+            $this->strokeRect($commands, $left, $bottom, $width, $y - $bottom, self::BORDER, 0.6);
+            $this->text($commands, $left + 10, $y - 13, 'N.º Cuota', 7.5, true, self::INK);
+            $this->text($commands, $left + 58, $y - 13, 'Fec. Venc.', 7.5, true, self::INK);
+            $this->rightText($commands, $left + $width - 10, $y - 13, 'Monto', 7.5, true, self::INK);
+        }
+        foreach ($installments as $index => $installment) {
+            $left = self::LEFT + ($index % $columns) * $width;
+            $baseline = $y - 20 - intdiv($index, $columns) * 17 - 13;
+            $this->text($commands, $left + 10, $baseline, (string) ($index + 1), 8.5, false, self::INK);
+            $this->text($commands, $left + 58, $baseline, $installment['due_date'], 8.5, false, self::INK);
+            $this->rightText($commands, $left + $width - 10, $baseline, $installment['amount'], 8.5, true, self::INK);
+        }
+
+        return $bottom;
+    }
+
+    /** @param array<int, string> $commands @param array<string, mixed> $note */
+    private function drawCreditNoteTotals(array &$commands, array $note, float $top): void
+    {
+        $left = self::RIGHT - 230;
+        $height = count($note['total_rows']) * 17 + 24;
+        $this->strokeRect($commands, $left, $top - $height, 230, $height, self::BORDER, 0.6);
+        $y = $top;
+        foreach ($note['total_rows'] as [$label, $value]) {
+            $this->text($commands, $left + 10, $y - 12, $label, 8.5, false, self::INK);
+            $this->rightText($commands, self::RIGHT - 10, $y - 12, $value, 8.5, false, self::INK);
+            $y -= 17;
+        }
+        $this->fillRect($commands, $left, $y - 24, 230, 24, self::BAR);
+        $this->text($commands, $left + 10, $y - 16, 'Importe total', 10, true, self::INK);
+        $this->rightText($commands, self::RIGHT - 10, $y - 16, $note['total'], 11, true, self::INK);
+        if (($note['amount_in_words'] ?? '') !== '') {
+            foreach ($this->wrap($note['amount_in_words'], $left - self::LEFT - 14, 8) as $index => $line) {
+                $this->text($commands, self::LEFT, $top - 12 - $index * 11, $line, 8, true, self::INK);
+            }
+        }
+    }
+
     private function money(mixed $value, string $currency): string
     {
         return ($currency === 'USD' ? 'US$ ' : 'S/ ').number_format((float) $value, 2, '.', ',');
@@ -435,8 +565,11 @@ final class InvoicePdfService
             }
         }
         $y -= 3;
-        $this->text($commands, $x, $y, 'RUC  '.$data['company_ruc'], 9, false, self::INK);
-        $y -= 16;
+        // A credit note already has the RUC in its box, as SUNAT prints it.
+        if (! ($data['plain_footer'] ?? false)) {
+            $this->text($commands, $x, $y, 'RUC  '.$data['company_ruc'], 9, false, self::INK);
+            $y -= 16;
+        }
         foreach (array_slice($this->wrap($data['company_address'] ?: 'Domicilio fiscal no registrado', $wrapWidth, 8.5), 0, 2) as $line) {
             $this->text($commands, $x, $y, $line, 8.5, false, self::MUTED);
             $y -= 11;
@@ -665,6 +798,17 @@ final class InvoicePdfService
      */
     private function drawFooter(array &$commands, array $data, int $page, int $pages, ?array $qr = null): void
     {
+        if ($data['plain_footer'] ?? false) {
+            // The operator asked for a credit note without disclaimers; the QR is what SUNAT needs to check it.
+            if ($pages > 1) {
+                $this->text($commands, self::LEFT, 38, 'Página '.$page.' de '.$pages, 6.5, false, self::MUTED);
+            }
+            if ($qr !== null && $page === $pages) {
+                $commands[] = QrCodeEncoder::pdfCommands($qr, self::RIGHT - self::QR_SIZE, 98, self::QR_SIZE / count($qr));
+            }
+
+            return;
+        }
         if ($qr !== null) {
             $this->drawFooterWithQr($commands, $data, $page, $pages, $qr);
 

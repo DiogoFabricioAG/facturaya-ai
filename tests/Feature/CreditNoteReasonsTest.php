@@ -174,6 +174,25 @@ class CreditNoteReasonsTest extends TestCase
         $pdf = app(CreditNotePdfService::class)->render($note);
         $this->assertStringContainsString('1,000.00', $pdf);
         $this->assertStringContainsString('15/02/2027', $pdf);
+        $this->assertStringContainsString('Ajustes - montos y/o fechas de pago', $pdf);
+        $this->assertDoesNotMatchRegularExpression('/Representaci|SUNAT|validez/i', $pdf);
+    }
+
+    public function test_the_pdf_is_downloaded_only_for_an_accepted_note_of_the_company(): void
+    {
+        $data = $this->note($this->invoice(), '04', ['amount' => '118.00'])->assertCreated()->json('data');
+        $this->assertStringEndsWith('/api/credit-notes/'.$data['id'].'/files/pdf', $data['files']['pdf']);
+        $response = $this->get($data['files']['pdf'])->assertOk()->assertHeader('Content-Type', 'application/pdf');
+        $this->assertStringStartsWith('%PDF-1.4', $response->getContent());
+        $this->assertStringContainsString('Descuento global', $response->getContent());
+
+        $note = CreditNote::firstOrFail();
+        $other = Company::create([...$note->company->only(['legal_name', 'ubigeo', 'department', 'province', 'district', 'address', 'sunat_driver', 'sunat_environment']), 'ruc' => '20333333333', 'active' => true]);
+        $note->update(['status' => 'rejected']);
+        $this->get($data['files']['pdf'])->assertNotFound();
+        $note->update(['status' => 'accepted']);
+        $note->forceFill(['company_id' => $other->id])->save();
+        $this->get($data['files']['pdf'])->assertNotFound();
     }
 
     public function test_new_terms_neither_credit_the_invoice_nor_block_its_annulment(): void
