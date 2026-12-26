@@ -136,6 +136,7 @@ class CreditNoteReasonsTest extends TestCase
         yield 'amount in an annulment' => ['01', ['amount' => '5.00']];
         yield 'amount in a return by item' => ['07', ['amount' => '5.00']];
         yield 'terms in a discount' => ['04', ['amount' => '5.00', ...self::TERMS]];
+        yield 'reason 13 as a JSON number' => ['', ['reason_code' => 13, 'items' => [['invoice_draft_item_id' => 1, 'quantity' => 1, 'unit_price' => 1180]]]];
         yield 'terms on a cash invoice' => ['13', self::TERMS];
     }
 

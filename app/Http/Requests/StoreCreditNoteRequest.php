@@ -37,7 +37,7 @@ class StoreCreditNoteRequest extends FormRequest
     {
         return [
             'issue_date' => ['required', 'date', 'before_or_equal:today'],
-            'reason_code' => ['required', Rule::in(array_keys(self::REASONS))],
+            'reason_code' => ['required', 'string', Rule::in(array_keys(self::REASONS))],
             'reason_description' => ['required', 'string', 'max:250'],
             'items' => [
                 Rule::requiredIf(fn (): bool => ! $this->isFull() && ! $this->isPaymentTerms()
