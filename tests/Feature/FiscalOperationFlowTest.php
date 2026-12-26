@@ -434,7 +434,8 @@ class FiscalOperationFlowTest extends TestCase
         $this->assertSame($pdfArtifact['size_bytes'], strlen($pdfContent));
         $this->assertStringContainsString('(Licencia de software)', $pdfContent);
         $this->assertGreaterThanOrEqual(3, substr_count($pdfContent, '(S/ 118.00)'));
-        $this->assertStringNotContainsString('(S/ 0.00)', $pdfContent);
+        // Only the five totals SUNAT prints at zero (advances, discounts, ISC, other charges and taxes); never a price.
+        $this->assertSame(5, substr_count($pdfContent, '(S/ 0.00)'));
     }
 
     public function test_crash_post_effect_gateway_preserves_operation_as_unknown_without_rollback(): void

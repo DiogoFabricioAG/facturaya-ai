@@ -2,7 +2,6 @@
 
 namespace Tests\Unit;
 
-use App\Services\CreditNotePdfService;
 use App\Services\InvoicePdfService;
 use App\Services\QrCodeEncoder;
 use App\Services\SunatQrPayload;
@@ -141,6 +140,9 @@ XML;
     public function test_credit_note_pdf_draws_the_qr_on_its_last_page(): void
     {
         $data = [
+            'origin_label' => 'Factura electrónica', 'customer_document_number' => '20207341241', 'reason_label' => 'Anulación de la operación',
+            'company_trade_name' => null, 'outstanding' => null, 'installments' => [], 'amount_in_words' => '',
+            'total_rows' => [['Valor venta', 'S/ 200.00'], ['IGV', 'S/ 36.00']],
             'number' => 'FC01-00000003', 'qr' => '10410461248|07|FC01|3|36.00|236.00|2026-11-06|6|20207341241|abc=',
             'document_type' => '07', 'document_name' => 'NOTA DE CREDITO ELECTRONICA', 'series' => 'FC01', 'status' => 'accepted',
             'origin_number' => 'F001-00000021', 'reason_code' => '01', 'reason_description' => 'Anulación de la operación',
@@ -150,8 +152,8 @@ XML;
             'subtotal' => 'S/ 200.00', 'igv' => 'S/ 36.00', 'total' => 'S/ 236.00',
             'items' => [['description' => 'Banner', 'quantity' => '1.000', 'unit_price' => 'S/ 236.00', 'total' => 'S/ 236.00']],
         ];
-        $pdf = (new ReflectionMethod(CreditNotePdfService::class, 'makePdf'))->invoke(new CreditNotePdfService, $data);
+        $pdf = (new InvoicePdfService)->renderCreditNote($data);
         self::assertSame(1, substr_count($pdf, "0 0 0 rg\n"));
-        self::assertStringContainsString('OP. GRAVADA:', $pdf);
+        self::assertStringContainsString('Importe total', $pdf);
     }
 }

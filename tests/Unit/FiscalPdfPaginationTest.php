@@ -61,14 +61,20 @@ final class FiscalPdfPaginationTest extends TestCase
             'amount_in_words' => 'SON MIL CUATROCIENTOS DIECISÉIS CON 00/100 SOLES',
         ];
 
-        $service = new $serviceClass;
-        $method = new ReflectionMethod($service, 'makePdf');
-        $pdf = $method->invoke($service, $data);
+        if ($serviceClass === CreditNotePdfService::class) {
+            $pdf = (new InvoicePdfService)->renderCreditNote([
+                ...$data, 'origin_label' => 'Factura electrónica', 'reason_label' => 'Anulación de la operación',
+                'outstanding' => null, 'installments' => [], 'total_rows' => [['Valor venta', 'S/ 1,200.00'], ['IGV', 'S/ 216.00']],
+            ]);
+        } else {
+            $service = new $serviceClass;
+            $pdf = (new ReflectionMethod($service, 'makePdf'))->invoke($service, $data);
+        }
 
         self::assertStringStartsWith('%PDF-1.4', $pdf);
         self::assertMatchesRegularExpression('~/Count ([2-9]|[1-9][0-9]+) >>~', $pdf);
         $totalsLabel = $serviceClass === CreditNotePdfService::class
-            ? 'OP. GRAVADA:'
+            ? 'Importe total'
             : 'Subtotal';
         self::assertStringContainsString($totalsLabel, $pdf);
         self::assertStringContainsString('S/ 1,416.00', $pdf);

@@ -84,6 +84,6 @@ Route::middleware('company.auth')->group(function (): void {
     Route::get('/invoices/{invoice}/credit-notes', [CreditNoteController::class, 'index']);
     Route::post('/invoices/{invoice}/credit-notes', [CreditNoteController::class, 'store'])->middleware('idempotent');
     Route::get('/credit-notes/{creditNote}/files/{type}', [CreditNoteController::class, 'file'])
-        ->whereIn('type', ['xml', 'cdr'])
+        ->whereIn('type', ['xml', 'cdr', 'pdf'])
         ->name('api.credit-notes.file');
 });
