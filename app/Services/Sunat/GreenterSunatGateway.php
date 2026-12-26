@@ -3,6 +3,7 @@
 namespace App\Services\Sunat;
 
 use App\Contracts\SunatGateway;
+use App\Http\Requests\StoreCreditNoteRequest;
 use App\Models\Company as StoredCompany;
 use App\Models\CreditNote as StoredCreditNote;
 use App\Models\Invoice as StoredInvoice;
@@ -262,7 +263,8 @@ final class GreenterSunatGateway implements SunatGateway
 
         $details = $storedNote->items->map(fn ($item) => (new SaleDetail)
             ->setCodProducto('ITEM-'.str_pad((string) $item->position, 3, '0', STR_PAD_LEFT))
-            ->setUnidad('NIU')
+            // A line for an amount or for payment terms is not a product of the invoice.
+            ->setUnidad($item->invoice_draft_item_id === null ? 'ZZ' : 'NIU')
             ->setCantidad((float) $item->quantity)
             ->setMtoValorUnitario((float) $item->unit_value)
             ->setDescripcion($item->description)
@@ -275,7 +277,7 @@ final class GreenterSunatGateway implements SunatGateway
             ->setMtoPrecioUnitario((float) $item->unit_price_with_igv))
             ->all();
 
-        return (new Note)
+        $note = (new Note)
             ->setUblVersion('2.1')
             ->setTipoDoc('07')
             ->setSerie($storedNote->series)
@@ -300,6 +302,18 @@ final class GreenterSunatGateway implements SunatGateway
                     ->setCode('1000')
                     ->setValue($this->amountInWords->currency($storedNote->total, $storedNote->currency)),
             ]);
+
+        // Reason 13 replaces the credit terms of the invoice (SUNAT rules 3257, 3319 and 3320).
+        if ($storedNote->reason_code === StoreCreditNoteRequest::PAYMENT_TERMS_REASON) {
+            $note
+                ->setFormaPago(new FormaPagoCredito((float) $storedNote->outstanding_amount, $storedNote->currency))
+                ->setCuotas(array_map(fn (array $quota) => (new Cuota)
+                    ->setMoneda($storedNote->currency)->setMonto((float) $quota['amount'])
+                    ->setFechaPago(new DateTime($quota['due_date'].' 12:00:00', new DateTimeZone('America/Lima'))),
+                    $storedNote->installments ?? []));
+        }
+
+        return $note;
     }
 
     private function makeClient(InvoiceDraft $draft, string $documentType): Client

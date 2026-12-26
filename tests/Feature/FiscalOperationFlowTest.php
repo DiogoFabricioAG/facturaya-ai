@@ -356,6 +356,15 @@ class FiscalOperationFlowTest extends TestCase
         $cnOpId = 'op_cn_2001';
         $cnIdemKey = 'idem_cn_2001';
 
+        // Reason 13 is a note for 0.00: this path credits the whole document, so it never takes it.
+        $this->withToken($this->companyToken)
+            ->postJson('/api/fiscal-previews', [
+                'contract_version' => '1', 'operation_id' => 'op_cn_13', 'idempotency_key' => 'idem_cn_13', 'draft_revision' => 1,
+                'document_type' => '07', 'issue_date' => '2026-10-05', 'currency' => 'PEN', 'tax_mode' => 'included',
+                'origin' => ['series' => 'F001', 'correlative' => '99'], 'reason_code' => '13', 'reason_description' => 'Nuevos plazos',
+            ])
+            ->assertUnprocessable()->assertJsonPath('code', 'credit_note_reason_not_supported');
+
         // 2. Preview credit note (07)
         $previewRes = $this->withToken($this->companyToken)
             ->postJson('/api/fiscal-previews', [

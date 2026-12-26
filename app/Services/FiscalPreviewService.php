@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Http\Requests\StoreCreditNoteRequest;
 use App\Models\Company;
 use App\Models\FiscalPreview;
 use App\Models\Invoice;
@@ -86,8 +87,14 @@ final class FiscalPreviewService
                 $this->fail(409, 'sunat_environment_mismatch');
             }
 
+            // This path always credits the whole document; reason 13 is a note for 0.00 with new terms.
+            if ((string) ($input['reason_code'] ?? '01') === StoreCreditNoteRequest::PAYMENT_TERMS_REASON) {
+                $this->fail(422, 'credit_note_reason_not_supported');
+            }
+
             $hasActiveCreditNote = $originInvoice->creditNotes()
                 ->whereIn('status', ['processing', 'accepted'])
+                ->where('reason_code', '!=', StoreCreditNoteRequest::PAYMENT_TERMS_REASON)
                 ->exists();
             if ($hasActiveCreditNote) {
                 $this->fail(409, 'origin_already_has_active_credit_note');
