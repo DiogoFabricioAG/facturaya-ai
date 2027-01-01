@@ -52,6 +52,8 @@ class CreditNoteResource extends JsonResource
                 'xml' => $this->xml_path ? route('api.credit-notes.file', [$this->id, 'xml']) : null,
                 'cdr' => $this->cdr_path ? route('api.credit-notes.file', [$this->id, 'cdr']) : null,
             ],
+            // Its acceptance was learnt after an answer was lost; it may be the note of an earlier attempt.
+            'recovered' => $this->recovered_at !== null,
             'issued_at' => $this->issued_at?->toIso8601String(),
         ];
     }

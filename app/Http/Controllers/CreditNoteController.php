@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Middleware\EnforceIdempotency;
 use App\Http\Requests\StoreCreditNoteRequest;
 use App\Http\Resources\CreditNoteResource;
 use App\Models\CreditNote;
@@ -34,7 +35,7 @@ class CreditNoteController extends Controller
     ): JsonResponse {
         abort_unless($context->owns($invoice->company_id), 404);
 
-        $creditNote = $service->issue($invoice, $request->validated());
+        $creditNote = $service->issue($invoice, $request->validated(), trim((string) $request->header(EnforceIdempotency::HEADER)) ?: null);
 
         return (new CreditNoteResource($creditNote))
             ->response()

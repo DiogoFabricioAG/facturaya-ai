@@ -16,6 +16,7 @@ use DateTimeZone;
 use Greenter\Model\Client\Client;
 use Greenter\Model\Company\Address;
 use Greenter\Model\Company\Company;
+use Greenter\Model\Response\BillResult;
 use Greenter\Model\Sale\FormaPagos\FormaPagoContado;
 use Greenter\Model\Sale\FormaPagos\FormaPagoCredito;
 use Greenter\Model\Sale\Cuota;
@@ -23,10 +24,13 @@ use Greenter\Model\Sale\Invoice;
 use Greenter\Model\Sale\Legend;
 use Greenter\Model\Sale\Note;
 use Greenter\Model\Sale\SaleDetail;
+use Greenter\Ws\Services\ConsultCdrService;
 use Greenter\Ws\Services\SunatEndpoints;
+use Greenter\Ws\Services\WsdlProvider;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
+use Throwable;
 
 final class GreenterSunatGateway implements SunatGateway
 {
@@ -86,24 +90,30 @@ final class GreenterSunatGateway implements SunatGateway
 
     public function issueCreditNote(StoredCreditNote $creditNote): array
     {
-        $creditNote->loadMissing(['items', 'invoice.draft', 'company']);
-        $company = $creditNote->company;
-        $see = $this->makeSee($company);
-        $greenterNote = $this->makeCreditNote($creditNote, $company);
-        $result = $see->send($greenterNote);
-        $directory = 'companies/'.$company->id.'/credit-notes/'.$creditNote->id;
-        $xmlPath = $directory.'/'.$greenterNote->getName().'.xml';
+        try {
+            $creditNote->loadMissing(['items', 'invoice.draft', 'company']);
+            $company = $creditNote->company;
+            $see = $this->makeSee($company);
+            $greenterNote = $this->makeCreditNote($creditNote, $company);
+            $xml = (string) $see->getXmlSigned($greenterNote);
+            $xmlPath = $this->creditNotePath($creditNote).'.xml';
+            Storage::disk('local')->put($xmlPath, $xml);
+        } catch (Throwable $exception) {
+            throw new CreditNoteNotSent($exception->getMessage(), previous: $exception);
+        }
 
-        Storage::disk('local')->put($xmlPath, (string) $see->getFactory()->getLastXml());
+        // From here on SUNAT may have the note, whatever fails.
+        $result = $see->sendXml(Note::class, $greenterNote->getName(), $xml);
 
         if ($result === null || ! $result->isSuccess()) {
             $error = $result?->getError();
+            $code = (string) ($error?->getCode() ?? 'CONNECTION_ERROR');
 
             $this->logRejectedTransport($see, $company, $creditNote->number, $error?->getCode(), $error?->getMessage());
 
             return [
-                'status' => 'error',
-                'code' => (string) ($error?->getCode() ?? 'CONNECTION_ERROR'),
+                'status' => StoredCreditNote::provesNotIssued($code) ? 'error' : 'unknown',
+                'code' => $code,
                 'message' => (string) ($error?->getMessage() ?? 'SUNAT no devolvió una respuesta.'),
                 'notes' => [],
                 'xml_path' => $xmlPath,
@@ -111,25 +121,71 @@ final class GreenterSunatGateway implements SunatGateway
             ];
         }
 
-        $cdr = $result->getCdrResponse();
-        $code = (int) $cdr->getCode();
-        $cdrPath = $directory.'/R-'.$greenterNote->getName().'.zip';
-        $cdrZip = $result->getCdrZip();
+        return $this->creditNoteCdr($creditNote, $result);
+    }
 
-        if ($cdrZip === null) {
-            throw new RuntimeException('SUNAT aceptó la nota de crédito, pero Greenter no devolvió el CDR.');
+    public function consultCreditNote(StoredCreditNote $creditNote): array
+    {
+        // SUNAT has no consultation service for beta, and a beta note has no fiscal effect: the same number is sent again.
+        if ($creditNote->sunat_environment !== 'production') {
+            return ['status' => 'not_registered'];
         }
 
-        Storage::disk('local')->put($cdrPath, $cdrZip);
+        $company = $creditNote->company;
+        $client = app()->makeWith(DiagnosticSoapClient::class, ['wsdl' => WsdlProvider::getConsultPath()]);
+        $client->setCredentials($company->ruc.$company->sol_user, (string) $company->sol_password);
+        $client->setService(SunatEndpoints::FE_CONSULTA_CDR);
+        $result = (new ConsultCdrService)->setClient($client)
+            ->getStatusCdr($company->ruc, '07', $creditNote->series, (int) $creditNote->correlative);
+
+        if ($result->getCdrZip()) {
+            return $this->creditNoteCdr($creditNote, $result);
+        }
+
+        $code = $result->getCode() ?? $result->getError()?->getCode();
+        $message = $result->getMessage() ?? $result->getError()?->getMessage();
+
+        // «0011» with «no existe» is how SUNAT is expected to say it does not have it: still to be confirmed with a
+        // real answer. Anything else settles nothing.
+        return [
+            'status' => $code === '0011' && preg_match('/no\s+existe/i', (string) $message) === 1 ? 'not_registered' : 'unknown',
+            'code' => $code,
+            'message' => $message,
+        ];
+    }
+
+    /** What the CDR says: 0 or an observation (4000 and up) is accepted, 2000 to 3999 is rejected. */
+    private function creditNoteCdr(StoredCreditNote $creditNote, BillResult $result): array
+    {
+        $cdr = $result->getCdrResponse();
+        $code = (string) $cdr?->getCode();
+
+        if (! ctype_digit($code) || ! $result->getCdrZip()) {
+            throw new RuntimeException('SUNAT respondió por la nota de crédito, pero su CDR no se pudo leer.');
+        }
+
+        $xmlPath = $this->creditNotePath($creditNote).'.xml';
+        $cdrPath = $this->creditNotePath($creditNote, 'R-').'.zip';
+        Storage::disk('local')->put($cdrPath, $result->getCdrZip());
 
         return [
-            'status' => $code === 0 ? 'accepted' : ($code >= 2000 && $code <= 3999 ? 'rejected' : 'error'),
-            'code' => (string) $code,
+            'status' => match (true) {
+                (int) $code === 0, (int) $code >= 4000 => 'accepted',
+                (int) $code >= 2000 => 'rejected',
+                default => StoredCreditNote::provesNotIssued($code) ? 'error' : 'unknown',
+            },
+            'code' => (int) $code === 0 ? '0' : $code,
             'message' => (string) $cdr->getDescription(),
             'notes' => array_values($cdr->getNotes() ?? []),
-            'xml_path' => $xmlPath,
+            'xml_path' => Storage::disk('local')->exists($xmlPath) ? $xmlPath : null,
             'cdr_path' => $cdrPath,
         ];
+    }
+
+    private function creditNotePath(StoredCreditNote $creditNote, string $prefix = ''): string
+    {
+        return 'companies/'.$creditNote->company_id.'/credit-notes/'.$creditNote->id.'/'.$prefix
+            .$creditNote->company->ruc.'-07-'.$creditNote->series.'-'.$creditNote->correlative;
     }
 
     private function makeSee(StoredCompany $company): DiagnosticSee

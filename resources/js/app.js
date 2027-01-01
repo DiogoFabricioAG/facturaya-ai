@@ -845,7 +845,7 @@ if (document.body.dataset.page === 'invoice') {
                     ${invoiceFiles.cdr ? `<button class="document-file-link" type="button" data-file-url="${escapeHtml(invoiceFiles.cdr)}">CDR</button>` : ''}
                 </div>` : '';
             const noteList = notes.length ? `<div class="credit-note-list">${notes.map((note) => `
-                <span class="credit-note-chip"><strong>${escapeHtml(note.number)}</strong><small>${escapeHtml(note.status === 'accepted' ? 'NC aceptada' : note.status)}</small>
+                <span class="credit-note-chip"><strong>${escapeHtml(note.number)}</strong><small>${escapeHtml({ accepted: 'NC aceptada', unknown: 'Por verificar con SUNAT' }[note.status] || note.status)}</small>
                     ${note.files?.xml ? `<button class="document-file-link" type="button" data-file-url="${escapeHtml(note.files.xml)}">XML</button>` : ''}
                     ${note.files?.cdr ? `<button class="document-file-link" type="button" data-file-url="${escapeHtml(note.files.cdr)}">CDR</button>` : ''}
                 </span>`).join('')}</div>` : '';

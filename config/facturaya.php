@@ -21,6 +21,11 @@ return [
         'default_environment' => env('SUNAT_DEFAULT_ENVIRONMENT', 'beta'),
     ],
 
+    'credit_notes' => [
+        // Una nota que SUNAT confirmó no tener se reenvía con su número solo si su fecha de emisión no es más antigua.
+        'resend_max_days' => (int) env('CREDIT_NOTE_RESEND_MAX_DAYS', 3),
+    ],
+
     'idempotency' => [
         // Vigencia de las claves Idempotency-Key de emisión (horas). 168 h = 7 días.
         'ttl_hours' => (int) env('IDEMPOTENCY_TTL_HOURS', 168),

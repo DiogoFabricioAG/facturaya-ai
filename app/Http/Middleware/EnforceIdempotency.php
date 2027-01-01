@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Models\CreditNote;
 use App\Models\IdempotencyKey;
 use App\Services\CompanyContext;
 use App\Support\CanonicalJson;
@@ -19,7 +20,7 @@ use Throwable;
  * `idempotency_keys` (unicidad en BD) antes de ejecutar la emisión:
  *  - misma clave y mismo cuerpo/ruta: devuelve la respuesta guardada sin emitir otra vez;
  *  - misma clave y distinto cuerpo/ruta: 422 `idempotency_key_reused`;
- *  - primer intento aún en curso: 409 `idempotency_in_progress`.
+ *  - primer intento aún en curso: 409 `idempotency_in_progress`; en notas de crédito, tras 10 minutos se puede reclamar.
  * Solo se guardan respuestas 2xx; un 4xx/5xx o una excepción libera la clave para
  * que el cliente pueda reintentar (la emisión ya es segura por sus propias guardas).
  */
@@ -111,6 +112,13 @@ class EnforceIdempotency
                     return $this->error(422, 'idempotency_key_reused', 'Esta Idempotency-Key ya se usó con una solicitud distinta.');
                 }
 
+                if ($existing->status !== 'completed' && $this->isAbandonedCreditNote($request, $existing)) {
+                    // Murió el proceso: se libera solo esa fila y se reserva de nuevo. El servicio verifica la nota.
+                    IdempotencyKey::query()->whereKey($existing->id)->where('status', 'processing')->delete();
+
+                    continue;
+                }
+
                 if ($existing->status !== 'completed') {
                     return $this->error(409, 'idempotency_in_progress', 'La solicitud original sigue en curso; no se emitió nada nuevo. Consulta el estado o reintenta en unos segundos.')
                         ->header('Retry-After', '5');
@@ -124,6 +132,13 @@ class EnforceIdempotency
         }
 
         return $this->error(409, 'idempotency_in_progress', 'No se pudo reservar la clave; reintenta.')->header('Retry-After', '5');
+    }
+
+    /** Solo notas de crédito: son las que comprueban con SUNAT el intento anterior antes de emitir. */
+    private function isAbandonedCreditNote(Request $request, IdempotencyKey $key): bool
+    {
+        return $request->is('api/invoices/*/credit-notes')
+            && $key->created_at->lt(now()->subMinutes(CreditNote::PROCESSING_MINUTES));
     }
 
     private function error(int $status, string $code, string $message): JsonResponse

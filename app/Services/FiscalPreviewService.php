@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Http\Requests\StoreCreditNoteRequest;
 use App\Models\Company;
+use App\Models\CreditNote;
 use App\Models\FiscalPreview;
 use App\Models\Invoice;
 use App\Support\CanonicalJson;
@@ -93,7 +94,7 @@ final class FiscalPreviewService
             }
 
             $hasActiveCreditNote = $originInvoice->creditNotes()
-                ->whereIn('status', ['processing', 'accepted'])
+                ->whereIn('status', CreditNote::ACTIVE_STATUSES)
                 ->where('reason_code', '!=', StoreCreditNoteRequest::PAYMENT_TERMS_REASON)
                 ->exists();
             if ($hasActiveCreditNote) {
