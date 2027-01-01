@@ -1,0 +1,9 @@
+[Unit]
+Description=Consulta a SUNAT las notas de credito cuya respuesta se perdio (no envia ninguna)
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/docker exec facturaya-ai-app-1 facturaya-entrypoint su -s /bin/sh www-data -c 'exec php artisan credit-notes:verify'
+TimeoutStartSec=240
+NoNewPrivileges=true

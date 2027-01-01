@@ -1,0 +1,10 @@
+[Unit]
+Description=Verificar notas de credito pendientes cada 5 minutos
+
+[Timer]
+OnActiveSec=2min
+OnUnitInactiveSec=5min
+Unit=facturaya-credit-notes-verify.service
+
+[Install]
+WantedBy=timers.target
