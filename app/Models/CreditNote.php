@@ -23,8 +23,8 @@ class CreditNote extends Model
     /** A note left in `processing` for longer than this lost its request: nobody is waiting for SUNAT any more. */
     public const PROCESSING_MINUTES = 10;
 
-    /** In `sunat_notes` of a note whose acceptance was learnt by asking, not from the delivery itself. */
-    public const RECOVERED = 'La aceptación se confirmó consultando a SUNAT.';
+    /** SUNAT's «it does not have it» counts for a new number only this long after the last delivery: it may arrive late. */
+    public const LATE_DELIVERY_MINUTES = 5;
 
     protected $guarded = [];
 
@@ -39,6 +39,10 @@ class CreditNote extends Model
             'installments' => 'array',
             'sunat_notes' => 'array',
             'issued_at' => 'datetime',
+            'resent_at' => 'datetime',
+            'last_checked_at' => 'datetime',
+            'already_registered_at' => 'datetime',
+            'recovered_at' => 'datetime',
         ];
     }
 
@@ -72,18 +76,26 @@ class CreditNote extends Model
     {
         return match ($this->status) {
             'unknown' => true,
-            'error' => ! self::provesNotIssued($this->sunat_code),
+            'error' => ! self::provesNotIssued($this->sunat_code)
+                || ($this->isMissingAtSunat() && ! $this->wasCheckedAfterLateDelivery()),
             'processing' => $this->updated_at->lt(now()->subMinutes(self::PROCESSING_MINUTES)),
             default => false,
         };
     }
 
-    /** Accepted after its answer was lost, so whoever asked for it may still be retrying. */
-    public function isRecentlyRecovered(): bool
+    /** SUNAT confirmed it does not have it, even if it was sent again since and refused. Its number can be sent again. */
+    public function isMissingAtSunat(): bool
     {
-        return $this->status === 'accepted'
-            && in_array(self::RECOVERED, $this->sunat_notes ?? [], true)
-            && $this->issued_at?->gt(now()->subHours((int) config('facturaya.idempotency.ttl_hours', 168)));
+        return $this->status === 'error'
+            && ($this->sunat_code === self::NOT_REGISTERED || ($this->resent_at !== null && self::provesNotIssued($this->sunat_code)));
+    }
+
+    private function wasCheckedAfterLateDelivery(): bool
+    {
+        $sentAt = $this->resent_at ?? $this->created_at;
+
+        return $this->last_checked_at !== null
+            && $this->last_checked_at->gte($sentAt->copy()->addMinutes(self::LATE_DELIVERY_MINUTES));
     }
 
     public function getNumberAttribute(): string

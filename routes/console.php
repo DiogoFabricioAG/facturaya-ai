@@ -12,8 +12,13 @@ Artisan::command('inspire', function () {
 })->purpose('Display an inspiring quote');
 
 Artisan::command('credit-notes:verify', function (CreditNoteService $service) {
-    $notes = CreditNote::query()->whereIn('status', ['processing', 'unknown'])->orderBy('updated_at')->limit(50)->get()
-        ->filter(fn (CreditNote $note): bool => $note->isUnverified());
+    $notes = CreditNote::query()
+        ->where(fn ($query) => $query->where('status', 'unknown')->orWhere(fn ($query) => $query
+            ->where('status', 'processing')
+            ->where('updated_at', '<', now()->subMinutes(CreditNote::PROCESSING_MINUTES))))
+        // The one asked about longest ago goes first, so those that SUNAT never settles do not starve the rest.
+        ->orderByRaw('last_checked_at is not null')->orderBy('last_checked_at')->orderBy('id')
+        ->limit(50)->get();
 
     foreach ($notes as $note) {
         $this->line($note->id.' '.$service->verify($note)->status);

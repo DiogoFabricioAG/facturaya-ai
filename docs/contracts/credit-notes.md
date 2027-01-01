@@ -29,19 +29,28 @@ Una nota enviada sin respuesta clara (tiempo agotado, conexión caída, CDR ileg
 | `422` `credit_note_not_sent` | No se pudo preparar (certificado, credenciales, XML). No se envió nada; se puede reintentar |
 | `503` `credit_note_pending_verification` | Por verificar, o hay otra en curso. No se emitió otra. Incluye `credit_note.id`, `number` y `status` |
 
-Los errores `503` y `422` liberan la `Idempotency-Key`.
+Los errores `503` y `422` liberan la `Idempotency-Key`. En el `503`, `credit_note.status` puede ser `processing`, `unknown` o `error` (SUNAT dijo que no la tiene, pero aún puede llegar tarde).
 
 Al pedir otra nota, primero se consulta la pendiente (`getStatusCdr`):
 
-- SUNAT la tiene: queda `accepted` o `rejected` con su CDR. Si el pedido es el mismo (motivo e importes, cuotas o conceptos; la fecha y la descripción no cuentan) se devuelve esa nota, también durante los 7 días siguientes.
-- SUNAT no la tiene (`0011`, «no existe»): queda `error` / `NOT_REGISTERED`. El mismo pedido reenvía **la misma nota**: serie, correlativo, fecha y descripción originales. Un pedido distinto se emite aparte, solo si pasaron 5 minutos desde el envío.
-- Cualquier otra respuesta: sigue `unknown`.
+- **SUNAT la tiene**: queda `accepted` o `rejected` con su CDR, y `recovered: true` si fue aceptada.
+- **SUNAT no la tiene**: queda `error` / `NOT_REGISTERED`.
+  - El mismo pedido (motivo e importes, cuotas o conceptos; la fecha y la descripción no cuentan) reenvía **la misma nota**: serie, correlativo, fecha y descripción originales. Si se acepta, también lleva `recovered: true`.
+  - Si su fecha de emisión tiene más de 3 días (`CREDIT_NOTE_RESEND_MAX_DAYS`), no se reenvía: sale una nota nueva con los datos del pedido.
+  - Un número nuevo solo se da si SUNAT lo confirmó 5 minutos o más después del último envío.
+- **SUNAT respondió a un reenvío que ya estaba registrada** (`1032`, `1033`): queda `unknown` y nunca se libera ni se reenvía. Solo la resuelve un CDR o un operador.
+- **Cualquier otra respuesta**: sigue `unknown`. El log guarda el id de la nota, el código y el mensaje de SUNAT.
 
-`php artisan credit-notes:verify` hace la misma consulta sin enviar nada. Está programado cada 5 minutos, **pero necesita que corra `schedule:run`** (el VPS no lo ejecuta al 2026-12-09). Es lo que desbloquea a un cliente que, al ver la nota en curso, no vuelve a pedirla.
+Repetir el pedido de una nota recuperada devuelve esa nota (`201`, `recovered: true`) durante 1 hora y solo si es la última aceptada del comprobante. Después es una nota nueva.
+
+`php artisan credit-notes:verify` hace la misma consulta sin enviar nada, empezando por la que lleva más tiempo sin consultarse. Está programado cada 5 minutos, **pero necesita que corra `schedule:run`** (el VPS no lo ejecuta al 2026-12-09). Es lo que desbloquea a un cliente que, al ver la nota en curso, no vuelve a pedirla.
 
 - **Beta**: SUNAT no ofrece la consulta. Se trata como no registrada y se reenvía el mismo número; no tiene efecto tributario.
-- **Notas antiguas en `error`**: si su código no prueba que SUNAT no la registró (`APPLICATION_ERROR`, `HTTP`, `CDR`...), se verifican igual antes de emitir otra. No hay migración. `credit-notes:verify` no las toca.
-- **Notas de boletas (serie B) en producción**: la consulta solo admite series F. Una nota así queda `unknown` hasta que un operador la revise en SUNAT.
-- El código `0011` sale del manual de SUNAT y no se ha comprobado en producción. Si SUNAT usa otro, la nota sigue bloqueada, nunca liberada.
+- **Empresa pasada a modo `fake`**: sus notas de producción siguen `unknown`; no se consultan ni se liberan.
+- **Notas antiguas en `error`**: si su código no prueba que SUNAT no la registró (`APPLICATION_ERROR`, `HTTP`, `CDR`...), se verifican igual antes de emitir otra. `credit-notes:verify` no las toca.
+- **Notas de boletas (serie B) en producción**: según fuentes no oficiales, la consulta solo admite series F. Una nota así queda `unknown` hasta que un operador la revise en SUNAT.
+- **Por confirmar**: se toma como «no la tiene» el código `0011` con el texto «no existe». El manual del programador de SUNAT no lo lista y falta verlo en una respuesta real. Si SUNAT usa otro, la nota sigue bloqueada, nunca liberada.
+
+Columnas de `credit_notes` (NULL en las notas anteriores): `resent_at`, `last_checked_at`, `already_registered_at` y `recovered_at`.
 
 Pruebas: `tests/Feature/CreditNoteLostResponseTest.php` y `tests/Feature/CreditNoteReasonsTest.php`. Construyen el XML real sin enviarlo a SUNAT.

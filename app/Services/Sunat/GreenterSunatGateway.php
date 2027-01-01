@@ -142,11 +142,15 @@ final class GreenterSunatGateway implements SunatGateway
             return $this->creditNoteCdr($creditNote, $result);
         }
 
-        // Only SUNAT's explicit «0011 - El comprobante de pago electrónico no existe» counts as not registered.
+        $code = $result->getCode() ?? $result->getError()?->getCode();
+        $message = $result->getMessage() ?? $result->getError()?->getMessage();
+
+        // «0011» with «no existe» is how SUNAT is expected to say it does not have it: still to be confirmed with a
+        // real answer. Anything else settles nothing.
         return [
-            'status' => $result->getCode() === '0011' && preg_match('/no\s+existe/i', (string) $result->getMessage()) === 1
-                ? 'not_registered'
-                : 'unknown',
+            'status' => $code === '0011' && preg_match('/no\s+existe/i', (string) $message) === 1 ? 'not_registered' : 'unknown',
+            'code' => $code,
+            'message' => $message,
         ];
     }
 
@@ -170,7 +174,7 @@ final class GreenterSunatGateway implements SunatGateway
                 (int) $code >= 2000 => 'rejected',
                 default => StoredCreditNote::provesNotIssued($code) ? 'error' : 'unknown',
             },
-            'code' => (string) (int) $code,
+            'code' => (int) $code === 0 ? '0' : $code,
             'message' => (string) $cdr->getDescription(),
             'notes' => array_values($cdr->getNotes() ?? []),
             'xml_path' => Storage::disk('local')->exists($xmlPath) ? $xmlPath : null,

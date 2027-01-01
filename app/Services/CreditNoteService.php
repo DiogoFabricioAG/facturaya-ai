@@ -10,13 +10,14 @@ use App\Services\Sunat\SunatGatewayManager;
 use Brick\Math\BigDecimal;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 use Throwable;
 
 final class CreditNoteService
 {
-    /** SUNAT's «it does not exist» only frees the balance once a late delivery is no longer possible. */
-    private const LATE_DELIVERY_MINUTES = 5;
+    /** How long a repeated request still gets the recovered note instead of a new one. */
+    private const RECOVERED_MINUTES = 60;
 
     public function __construct(
         private readonly IgvCalculator $calculator,
@@ -70,28 +71,37 @@ final class CreditNoteService
 
         // Nothing new is issued while the outcome of an earlier note is not known.
         $resend = null;
+        $lastAccepted = null;
         foreach ($invoice->creditNotes()->orderBy('created_at')->orderBy('id')->get() as $earlier) {
-            $same = $this->isSameNote($earlier, $payload);
             if ($earlier->isUnverified()) {
-                $earlier = $this->verify($earlier, $same);
+                $earlier = $this->verify($earlier);
             }
             if (in_array($earlier->status, ['processing', 'unknown'], true)) {
                 $this->failPending($earlier);
             }
-            if ($same && $earlier->isRecentlyRecovered()) {
-                return $earlier->load(['invoice', 'items']);
+            if ($earlier->status === 'accepted') {
+                $lastAccepted = $earlier;
             }
-            if ($same && $earlier->status === 'error' && $earlier->sunat_code === CreditNote::NOT_REGISTERED) {
+            // Too old a date and SUNAT would refuse it: the request goes as a new note.
+            if ($earlier->isMissingAtSunat() && $this->isSameNote($earlier, $payload)
+                && $earlier->issue_date->toDateString() >= today('America/Lima')->subDays(config('facturaya.credit_notes.resend_max_days'))->toDateString()) {
                 $resend = $earlier;
             }
+        }
+
+        // Only the note in force answers for a repeated request: an earlier one may have been replaced since.
+        if ($lastAccepted?->recovered_at?->gt(now()->subMinutes(self::RECOVERED_MINUTES)) && $this->isSameNote($lastAccepted, $payload)) {
+            return $lastAccepted->load(['invoice', 'items']);
         }
 
         $creditNote = DB::transaction(function () use ($invoice, $payload, $requestedItems, $isFull, $isPaymentTerms, $amount, $resend): CreditNote {
             $lockedInvoice = Invoice::query()->lockForUpdate()->findOrFail($invoice->id);
 
             // Another request may have started since the check above.
-            $open = $lockedInvoice->creditNotes()->get()
-                ->first(fn (CreditNote $note): bool => $note->status === 'processing' || $note->isUnverified());
+            $notes = $lockedInvoice->creditNotes()->get();
+            $resend = $resend ? $notes->find($resend->id) : null;
+            $open = $notes->first(fn (CreditNote $note): bool => $note->status === 'processing'
+                || ($note->is($resend) ? ! $note->isMissingAtSunat() : $note->isUnverified()));
             if ($open) {
                 $this->failPending($open);
             }
@@ -182,11 +192,7 @@ final class CreditNoteService
 
             // SUNAT does not have this same note: it goes again with its own number, never with a new one.
             if ($resend) {
-                $resend = $lockedInvoice->creditNotes()->findOrFail($resend->id);
-                if ($resend->sunat_code !== CreditNote::NOT_REGISTERED) {
-                    $this->failPending($resend);
-                }
-                $resend->update(['status' => 'processing', 'sunat_code' => null, 'sunat_message' => null]);
+                $resend->update(['status' => 'processing', 'sunat_code' => null, 'sunat_message' => null, 'resent_at' => now()]);
 
                 return $resend;
             }
@@ -226,17 +232,19 @@ final class CreditNoteService
 
         try {
             $result = $this->gateways->for($invoice->company)->issueCreditNote($creditNote);
-            // «Already registered» (1032, 1033) on a second delivery may be our own first one.
             if ($resend && in_array($result['code'], ['1032', '1033'], true)) {
+                // «Already registered» on a second delivery may be our own first one: only its CDR settles it.
+                $creditNote->already_registered_at = now();
                 $result['status'] = 'unknown';
             }
-            $this->saveResult($creditNote, $result);
+            $this->saveResult($creditNote, $result, recovered: $resend !== null);
         } catch (CreditNoteNotSent $exception) {
             report($exception);
             $creditNote->update([
                 'status' => 'error',
-                // A note that was sent before keeps its number for the next attempt.
+                // A note that was sent before keeps its number, and the time of that delivery, for the next attempt.
                 'sunat_code' => $resend ? CreditNote::NOT_REGISTERED : CreditNote::NOT_SENT,
+                'resent_at' => $resend?->resent_at,
                 'sunat_message' => $exception->getMessage(),
             ]);
             $this->fail(422, 'credit_note_not_sent', 'La nota de crédito no se envió a SUNAT: no se pudo preparar con el certificado y los datos de la empresa. No se emitió nada; corrígelo y vuelve a intentarlo.', $creditNote);
@@ -259,56 +267,56 @@ final class CreditNoteService
     /**
      * Learns from SUNAT what happened with a note whose answer was lost. It never sends the note: one that SUNAT does
      * not have is left in `error` / NOT_REGISTERED, and only a new request sends it again.
-     *
-     * @param  bool  $sameNumber  the caller only wants to send this same number again, which SUNAT never registers twice
      */
-    public function verify(CreditNote $note, bool $sameNumber = false): CreditNote
+    public function verify(CreditNote $note): CreditNote
     {
-        $sentAt = $note->updated_at;
         $claimed = $note->isUnverified() && CreditNote::query()
             ->whereKey($note->id)
             ->where('status', $note->status)
-            ->where('updated_at', $sentAt)
-            ->update(['status' => 'processing']) === 1;
+            ->where('updated_at', $note->updated_at)
+            ->update(['status' => 'processing', 'last_checked_at' => now()]) === 1;
+        $note = $note->fresh();
 
         if (! $claimed) {
-            return $note->fresh();
+            return $note;
         }
-        $note->refresh();
 
         try {
             $result = $this->gateways->for($note->company)->consultCreditNote($note);
         } catch (Throwable $exception) {
             report($exception);
-            $result = ['status' => 'unknown'];
+            $result = ['status' => 'unknown', 'code' => class_basename($exception)];
         }
 
-        if ($result['status'] === 'not_registered' && ! $sameNumber && $sentAt->gt(now()->subMinutes(self::LATE_DELIVERY_MINUTES))) {
-            $result = ['status' => 'unknown'];
-        }
+        // A number that SUNAT once said it had is never free, whatever it answers now: only a CDR or an operator settles it.
+        $settled = in_array($result['status'], ['accepted', 'rejected'], true)
+            || ($note->already_registered_at === null && $result['status'] !== 'unknown');
 
-        if ($result['status'] === 'not_registered') {
+        if (! $settled) {
+            Log::warning('SUNAT did not settle a credit note', [
+                'credit_note_id' => $note->id,
+                'sunat_code' => $result['code'] ?? null,
+                // A RUC, alone or with the SOL user after it, stays out of the log.
+                'sunat_message' => mb_substr((string) preg_replace('/\d{11}\w*/u', '[RUC]', strip_tags((string) ($result['message'] ?? ''))), 0, 300),
+            ]);
+            $note->update(['status' => 'unknown']);
+        } elseif ($result['status'] === 'not_registered') {
             $note->update([
                 'status' => 'error',
                 'sunat_code' => CreditNote::NOT_REGISTERED,
                 'sunat_message' => 'SUNAT confirmó que no tiene esta nota de crédito.',
             ]);
-        } elseif ($result['status'] === 'unknown') {
-            // Keeps the time of the delivery, not of this question.
-            CreditNote::query()->whereKey($note->id)->update(['status' => 'unknown', 'updated_at' => $sentAt]);
         } else {
-            if ($result['status'] === 'accepted') {
-                $result['notes'][] = CreditNote::RECOVERED;
-            }
-            $this->saveResult($note, $result);
+            $this->saveResult($note, $result, recovered: true);
         }
 
-        return $note->fresh();
+        return $note;
     }
 
     /** @param  array<string, mixed>  $result */
-    private function saveResult(CreditNote $creditNote, array $result): void
+    private function saveResult(CreditNote $creditNote, array $result, bool $recovered): void
     {
+        $accepted = $result['status'] === 'accepted';
         $creditNote->update([
             'status' => $result['status'],
             'sunat_code' => $result['code'],
@@ -316,7 +324,8 @@ final class CreditNoteService
             'sunat_notes' => $result['notes'],
             'xml_path' => $result['xml_path'],
             'cdr_path' => $result['cdr_path'],
-            'issued_at' => $result['status'] === 'accepted' ? now() : null,
+            'issued_at' => $accepted ? now() : null,
+            'recovered_at' => $accepted && $recovered ? now() : null,
         ]);
     }
 

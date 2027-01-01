@@ -5,14 +5,19 @@ namespace Tests\Feature;
 use App\Contracts\DocumentExtractor;
 use App\Models\Company;
 use App\Models\CreditNote;
+use App\Models\IdempotencyKey;
 use App\Models\Invoice;
+use App\Models\InvoiceDraft;
 use App\Models\InvoiceSequence;
 use App\Services\CompanyApiTokenService;
+use App\Services\CreditNoteService;
 use App\Services\Sunat\DiagnosticSoapClient;
+use App\Support\CanonicalJson;
 use Greenter\Zip\ZipFly;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use PHPUnit\Framework\Attributes\DataProvider;
 use SoapFault;
@@ -35,6 +40,7 @@ class CreditNoteLostResponseTest extends TestCase
     {
         parent::setUp();
         Http::preventStrayRequests();
+        $this->travelTo('2026-11-11 15:00:00');
         Storage::fake('local');
         $this->mock(DocumentExtractor::class, function ($mock): void {
             $mock->shouldReceive('extract')->andReturn([
@@ -169,6 +175,7 @@ class CreditNoteLostResponseTest extends TestCase
 
         $this->note('clave-2')->assertCreated()
             ->assertJsonPath('data.id', $first->id)
+            ->assertJsonPath('data.recovered', true)
             ->assertJsonPath('data.status', 'accepted');
         $this->assertSame(['FC01-1'], $this->wire->sent());
         $this->assertSame([['rucComprobante' => '20111111111', 'tipoComprobante' => '07', 'serieComprobante' => 'FC01', 'numeroComprobante' => 1]], $this->wire->consulted());
@@ -308,7 +315,7 @@ class CreditNoteLostResponseTest extends TestCase
     public function test_an_old_lost_note_is_not_sent_again_over_an_accepted_one(): void
     {
         $old = $this->loseFirstNote();
-        $old->update(['reason_code' => '01', 'total' => '1180.00', 'status' => 'error', 'sunat_code' => CreditNote::NOT_REGISTERED]);
+        $old->update(['reason_code' => '01', 'total' => '1180.00', 'status' => 'error', 'sunat_code' => CreditNote::NOT_REGISTERED, 'last_checked_at' => now()->addMinutes(6)]);
         $this->wire->sendBill[] = self::bill();
         $this->note('clave-2', '50.00')->assertCreated();
         $this->note('clave-3', '', ['reason_code' => '01'])->assertUnprocessable()->assertJsonValidationErrors('reason_code');
@@ -372,6 +379,206 @@ class CreditNoteLostResponseTest extends TestCase
         $this->note('clave-2')->assertCreated()->assertJsonPath('data.number', 'FC01-00000001');
         $this->assertSame([], $this->wire->consulted());
         $this->assertSame(['FC01-1', 'FC01-1'], $this->wire->sent());
+    }
+
+    /** @return array<string, mixed> */
+    private function terms(string $dueDate): array
+    {
+        return ['reason_code' => '13', 'outstanding_amount' => '1180.00', 'installments' => [['due_date' => $dueDate, 'amount' => '1180.00']]];
+    }
+
+    public function test_a_note_sunat_said_it_had_is_never_freed_by_a_later_does_not_exist(): void
+    {
+        $note = $this->loseFirstNote();
+        $this->wire->getStatusCdr[] = self::missing();
+        $this->wire->sendBill[] = new SoapFault('soap-env:Client.1033', 'registrado previamente');
+        $this->note('clave-2')->assertStatus(503);
+
+        // Neither another note, nor the same one, nor the command, however many times it is asked.
+        foreach (['50.00', '118.00', '50.00'] as $i => $amount) {
+            $this->travel(6)->minutes();
+            $this->wire->getStatusCdr[] = self::missing();
+            $this->note('otra-'.$i, $amount)->assertStatus(503)->assertJsonPath('credit_note.status', 'unknown');
+        }
+        $this->wire->getStatusCdr[] = self::missing();
+        $this->artisan('credit-notes:verify')->assertSuccessful();
+        $this->assertSame('unknown', $note->fresh()->status);
+        $this->assertNotNull($note->fresh()->already_registered_at);
+        $this->assertSame(['FC01-1', 'FC01-1'], $this->wire->sent());
+
+        $this->wire->getStatusCdr[] = self::answer('0004', 'La constancia existe', self::cdr('0'));
+        $this->note('resuelta')->assertCreated()->assertJsonPath('data.id', $note->id)->assertJsonPath('data.status', 'accepted');
+    }
+
+    public function test_going_back_to_recovered_terms_that_were_replaced_issues_a_new_note(): void
+    {
+        InvoiceDraft::query()->update(['payment_method' => 'credito', 'outstanding_amount' => '1180.00']);
+        $this->wire->sendBill[] = new SoapFault('HTTP', 'Error Fetching http headers');
+        $this->note('a', '', $this->terms('2026-12-20'))->assertStatus(503);
+        $this->wire->getStatusCdr[] = self::answer('0004', 'La constancia existe', self::cdr('0'));
+        $this->note('a', '', $this->terms('2026-12-20'))->assertCreated()->assertJsonPath('data.number', 'FC01-00000001');
+        $this->wire->sendBill = [self::bill(), self::bill()];
+        $this->note('b', '', $this->terms('2027-01-20'))->assertCreated()
+            ->assertJsonPath('data.number', 'FC01-00000002')->assertJsonPath('data.recovered', false);
+        $this->note('a-otra-vez', '', $this->terms('2026-12-20'))->assertCreated()->assertJsonPath('data.number', 'FC01-00000003');
+    }
+
+    public function test_a_second_equal_discount_is_a_new_note_an_hour_after_the_recovery(): void
+    {
+        $this->loseFirstNote();
+        $this->wire->getStatusCdr[] = self::answer('0004', 'La constancia existe', self::cdr('0'));
+        $this->note('clave-2')->assertCreated();
+        $this->travel(59)->minutes();
+        $this->note('clave-3')->assertCreated()->assertJsonPath('data.number', 'FC01-00000001')->assertJsonPath('data.recovered', true);
+        $this->travel(2)->minutes();
+        $this->wire->sendBill[] = self::bill();
+        $this->note('clave-4')->assertCreated()->assertJsonPath('data.number', 'FC01-00000002')->assertJsonPath('data.recovered', false);
+    }
+
+    public function test_moving_the_company_to_demo_mode_does_not_free_a_production_note(): void
+    {
+        $note = $this->loseFirstNote();
+        $this->company->update(['sunat_driver' => 'fake']);
+        $this->travel(6)->minutes();
+        $this->artisan('credit-notes:verify')->assertSuccessful();
+        $this->note('clave-2', '50.00')->assertStatus(503);
+        $this->assertSame('unknown', $note->fresh()->status);
+        $this->company->update(['sunat_driver' => 'greenter']);
+        $this->note('clave-3', '50.00')->assertStatus(503);
+        $this->assertSame(1, CreditNote::count());
+    }
+
+    public function test_a_failed_second_delivery_does_not_skip_the_wait_for_a_new_number(): void
+    {
+        $this->loseFirstNote();
+        $this->travel(6)->minutes();
+        $this->wire->getStatusCdr[] = self::missing();
+        $this->wire->sendBill[] = new SoapFault('soap-env:Client.0111', 'No tiene el perfil');
+        $this->note('clave-2')->assertCreated()->assertJsonPath('data.sunat.code', '0111');
+
+        // The second delivery, not the first one, is the one that counts.
+        $this->wire->getStatusCdr = [self::missing(), self::missing(), self::missing()];
+        $this->note('clave-3', '50.00')->assertStatus(503);
+        $this->assertSame(1, CreditNote::count());
+        // The same note may go again with its number.
+        $this->wire->sendBill[] = new SoapFault('soap-env:Client.0111', 'No tiene el perfil');
+        $this->note('clave-4')->assertCreated()->assertJsonPath('data.number', 'FC01-00000001');
+        $this->travel(5)->minutes();
+        $this->wire->sendBill[] = self::bill();
+        $this->note('clave-5', '50.00')->assertCreated()->assertJsonPath('data.number', 'FC01-00000002');
+    }
+
+    public function test_a_second_delivery_that_could_not_be_prepared_keeps_the_number(): void
+    {
+        $this->loseFirstNote();
+        Storage::disk('local')->put($this->company->certificate_path, Crypt::encryptString('no es un certificado'));
+        $this->wire->getStatusCdr = [self::missing(), self::missing()];
+        $this->note('clave-2')->assertStatus(422);
+        $this->assertNull(CreditNote::sole()->resent_at);
+        Storage::disk('local')->put($this->company->certificate_path, Crypt::encryptString(self::$certificate));
+        $this->wire->sendBill[] = self::bill();
+        $this->note('clave-3')->assertCreated()->assertJsonPath('data.number', 'FC01-00000001');
+    }
+
+    public function test_a_different_note_that_wins_the_lock_waits_too(): void
+    {
+        $this->loseFirstNote();
+        $this->wire->getStatusCdr = [self::missing(), self::missing()];
+        // A request for the same note, up to the lock on the invoice.
+        $this->assertSame('error', app(CreditNoteService::class)->verify(CreditNote::sole())->status);
+        $this->note('clave-2', '50.00')->assertStatus(503);
+        $this->assertSame(1, CreditNote::count());
+    }
+
+    public function test_a_note_accepted_on_the_second_delivery_counts_as_recovered(): void
+    {
+        $this->loseFirstNote();
+        $this->wire->getStatusCdr[] = self::missing();
+        $this->wire->sendBill[] = self::bill();
+        $this->note('clave-2')->assertCreated()->assertJsonPath('data.recovered', true);
+        $this->note('clave-3')->assertCreated()->assertJsonPath('data.number', 'FC01-00000001')->assertJsonPath('data.recovered', true);
+        $this->assertSame(['FC01-1', 'FC01-1'], $this->wire->sent());
+
+        $this->travel(61)->minutes();
+        $this->wire->sendBill[] = self::bill();
+        $this->note('clave-4')->assertCreated()->assertJsonPath('data.number', 'FC01-00000002');
+    }
+
+    public function test_a_missing_note_with_an_old_date_is_not_sent_again(): void
+    {
+        $this->loseFirstNote();
+        // Issued on the 10th: still sent again on the 13th, no longer on the 14th.
+        $this->travelTo('2026-11-13 15:00:00');
+        $this->wire->getStatusCdr[] = self::missing();
+        $this->wire->sendBill[] = new SoapFault('soap-env:Client.0111', 'No tiene el perfil');
+        $this->note('clave-2')->assertCreated()->assertJsonPath('data.number', 'FC01-00000001');
+
+        $this->travelTo('2026-11-14 15:00:00');
+        $this->wire->getStatusCdr[] = self::missing();
+        $this->wire->sendBill[] = self::bill();
+        $this->note('clave-3', changes: ['issue_date' => '2026-11-14', 'reason_description' => 'Otro acuerdo'])->assertCreated()
+            ->assertJsonPath('data.number', 'FC01-00000002')
+            ->assertJsonPath('data.issue_date', '2026-11-14')
+            ->assertJsonPath('data.reason.description', 'Otro acuerdo');
+    }
+
+    public function test_the_cdr_code_keeps_its_zeros_and_frees_the_balance(): void
+    {
+        $this->wire->sendBill = [self::bill('0111'), self::bill('0')];
+        $this->note('clave-1')->assertCreated()->assertJsonPath('data.status', 'error')->assertJsonPath('data.sunat.code', '0111');
+        $this->note('clave-2')->assertCreated()->assertJsonPath('data.number', 'FC01-00000002')->assertJsonPath('data.sunat.code', '0');
+        $this->assertSame([], $this->wire->consulted());
+    }
+
+    public function test_notes_that_sunat_never_settles_do_not_starve_the_others(): void
+    {
+        $note = $this->loseFirstNote();
+        for ($i = 0; $i < 50; $i++) {
+            $note->replicate()->fill(['series' => 'BC01', 'correlative' => 1000 + $i, 'last_checked_at' => now()->subDays(9)])->save();
+        }
+        $note->update(['last_checked_at' => now()]);
+        $this->artisan('credit-notes:verify')->assertSuccessful();
+        $this->assertNotContains('FC01', array_column($this->wire->consulted(), 'serieComprobante'));
+        $this->travel(5)->minutes();
+        $this->artisan('credit-notes:verify')->assertSuccessful();
+        $this->assertContains('FC01', array_column($this->wire->consulted(), 'serieComprobante'));
+    }
+
+    public function test_the_key_of_a_dead_process_can_be_claimed_after_ten_minutes_only_for_credit_notes(): void
+    {
+        $dead = function (string $path, array $body): void {
+            IdempotencyKey::create([
+                'company_id' => $this->company->id, 'idempotency_key' => 'muerta', 'method' => 'POST', 'path' => $path, 'status' => 'processing',
+                'request_hash' => CanonicalJson::digest(['method' => 'POST', 'path' => $path, 'body' => $body]), 'expires_at' => now()->addDays(7),
+            ]);
+        };
+        $dead('api/invoices/'.$this->invoice.'/credit-notes', [
+            'issue_date' => '2026-11-10', 'reason_code' => '09', 'reason_description' => 'Acuerdo con el cliente', 'amount' => '118.00',
+        ]);
+        $this->travel(9)->minutes();
+        $this->note('muerta')->assertStatus(409)->assertJsonPath('code', 'idempotency_in_progress');
+        $this->travel(2)->minutes();
+        $this->note('muerta', '50.00')->assertStatus(422)->assertJsonPath('code', 'idempotency_key_reused');
+        $this->wire->sendBill[] = self::bill();
+        $this->note('muerta')->assertCreated()->assertHeaderMissing('Idempotent-Replayed');
+        $this->note('muerta')->assertCreated()->assertHeader('Idempotent-Replayed', 'true');
+
+        IdempotencyKey::query()->delete();
+        $issue = 'api/invoice-drafts/'.InvoiceDraft::sole()->id.'/issue';
+        $dead($issue, []);
+        $this->travel(1)->hours();
+        $this->withHeader('Idempotency-Key', 'muerta')->postJson('/'.$issue)->assertStatus(409);
+    }
+
+    public function test_an_unsettled_consultation_is_logged_without_the_ruc_or_the_user(): void
+    {
+        $note = $this->loseFirstNote();
+        $this->wire->getStatusCdr[] = self::answer('0125', 'Sin constancia para 20111111111FICTICIO');
+        Log::spy();
+        $this->note('clave-2')->assertStatus(503);
+        Log::shouldHaveReceived('warning')->once()->with('SUNAT did not settle a credit note', [
+            'credit_note_id' => $note->id, 'sunat_code' => '0125', 'sunat_message' => 'Sin constancia para [RUC]',
+        ]);
     }
 
     public function test_the_command_verifies_lost_and_abandoned_notes_without_sending_them(): void

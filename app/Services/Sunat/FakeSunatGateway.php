@@ -63,7 +63,8 @@ final class FakeSunatGateway implements SunatGateway
 
     public function consultCreditNote(CreditNote $creditNote): array
     {
-        return ['status' => 'not_registered'];
+        // The company may have sent it for real before it was moved to demo mode.
+        return ['status' => $creditNote->sunat_environment === 'production' ? 'unknown' : 'not_registered'];
     }
 
     private function fakeXml(InvoiceDraft $draft, Invoice $invoice): string
