@@ -25,7 +25,7 @@ Los reintentos (tiempo de espera agotado, doble clic, reenvío del Worker) no de
 | Misma clave mientras el primer intento sigue en curso | `409` `idempotency_in_progress` con `Retry-After: 5`. No se emite nada. |
 | Sin encabezado | Comportamiento anterior, sin cambios. |
 
-Solo se guardan respuestas 2xx. Un 4xx/5xx o una excepción libera la clave para poder reintentar (las rutas ya protegen por sí mismas contra duplicar el comprobante). Una respuesta 2xx con `status: error` o `processing` se repite tal cual al reutilizar la clave: consulta el estado del documento o usa una clave nueva para reintentar el envío.
+Solo se guardan respuestas 2xx. Un 4xx/5xx o una excepción libera la clave para poder reintentar (las rutas ya protegen por sí mismas contra duplicar el comprobante). Una nota de crédito sin respuesta de SUNAT responde `503` y se verifica antes de emitir otra: ver [credit-notes.md](credit-notes.md). Una respuesta 2xx con `status: error` o `processing` se repite tal cual al reutilizar la clave: consulta el estado del documento o usa una clave nueva para reintentar el envío.
 
 ## Almacenamiento y caducidad
 

@@ -462,6 +462,11 @@ class FiscalOperationFlowTest extends TestCase
             {
                 throw new \RuntimeException('Gateway network timeout');
             }
+
+            public function consultCreditNote(CreditNote $creditNote): array
+            {
+                return ['status' => 'unknown'];
+            }
         };
 
         $this->app->instance(SunatGateway::class, $throwingGateway);

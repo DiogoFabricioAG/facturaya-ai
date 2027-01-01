@@ -4,13 +4,13 @@ namespace App\Services\Sunat;
 
 use Greenter\Ws\Services\SoapClient;
 
-final class DiagnosticSoapClient extends SoapClient
+class DiagnosticSoapClient extends SoapClient
 {
     private ?string $serviceUrl = null;
 
-    public function __construct()
+    public function __construct(string $wsdl = '')
     {
-        parent::__construct('', [
+        parent::__construct($wsdl, [
             'trace' => true,
             'exceptions' => true,
             'stream_context' => stream_context_create([

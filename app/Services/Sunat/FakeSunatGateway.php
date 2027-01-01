@@ -61,6 +61,11 @@ final class FakeSunatGateway implements SunatGateway
         ];
     }
 
+    public function consultCreditNote(CreditNote $creditNote): array
+    {
+        return ['status' => 'not_registered'];
+    }
+
     private function fakeXml(InvoiceDraft $draft, Invoice $invoice): string
     {
         $documentType = (string) ($invoice->document_type ?: $draft->document_type ?: '01');
