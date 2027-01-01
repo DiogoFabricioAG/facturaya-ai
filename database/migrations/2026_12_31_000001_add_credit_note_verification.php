@@ -15,13 +15,15 @@ return new class extends Migration
             foreach (self::COLUMNS as $column) {
                 $table->timestamp($column)->nullable();
             }
+            // The Idempotency-Key of the request that sent it: repeating that request never issues another note.
+            $table->string('request_key', 128)->nullable();
         });
     }
 
     public function down(): void
     {
         Schema::table('credit_notes', function (Blueprint $table): void {
-            $table->dropColumn(self::COLUMNS);
+            $table->dropColumn([...self::COLUMNS, 'request_key']);
         });
     }
 };

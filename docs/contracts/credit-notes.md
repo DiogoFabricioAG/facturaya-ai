@@ -41,7 +41,7 @@ Al pedir otra nota, primero se consulta la pendiente (`getStatusCdr`):
 - **SUNAT respondió a un reenvío que ya estaba registrada** (`1032`, `1033`): queda `unknown` y nunca se libera ni se reenvía. Solo la resuelve un CDR o un operador.
 - **Cualquier otra respuesta**: sigue `unknown`. El log guarda el id de la nota, el código y el mensaje de SUNAT.
 
-Repetir el pedido de una nota recuperada devuelve esa nota (`201`, `recovered: true`) durante 1 hora y solo si es la última aceptada del comprobante. Después es una nota nueva.
+Repetir el pedido de una nota recuperada con la misma `Idempotency-Key` devuelve siempre esa nota. Con otra clave la devuelve (`201`, `recovered: true`) durante 1 hora y solo si es la última aceptada del comprobante; después es una nota nueva.
 
 `php artisan credit-notes:verify` hace la misma consulta sin enviar nada, empezando por la que lleva más tiempo sin consultarse. Está programado cada 5 minutos, **pero necesita que corra `schedule:run`** (el VPS no lo ejecuta al 2026-12-09). Es lo que desbloquea a un cliente que, al ver la nota en curso, no vuelve a pedirla.
 

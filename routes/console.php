@@ -15,10 +15,12 @@ Artisan::command('credit-notes:verify', function (CreditNoteService $service) {
     $notes = CreditNote::query()
         ->where(fn ($query) => $query->where('status', 'unknown')->orWhere(fn ($query) => $query
             ->where('status', 'processing')
-            ->where('updated_at', '<', now()->subMinutes(CreditNote::PROCESSING_MINUTES))))
+            ->where('updated_at', '<', now()->subMinutes(CreditNote::PROCESSING_MINUTES)))
+            // «It does not have it», asked too soon after the delivery: it may have arrived since.
+            ->orWhere(fn ($query) => $query->where('status', 'error')->whereNotNull('last_checked_at')))
         // The one asked about longest ago goes first, so those that SUNAT never settles do not starve the rest.
         ->orderByRaw('last_checked_at is not null')->orderBy('last_checked_at')->orderBy('id')
-        ->limit(50)->get();
+        ->get()->filter(fn (CreditNote $note): bool => $note->isUnverified())->take(50);
 
     foreach ($notes as $note) {
         $this->line($note->id.' '.$service->verify($note)->status);

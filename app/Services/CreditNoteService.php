@@ -28,7 +28,7 @@ final class CreditNoteService
     /**
      * @param  array<string, mixed>  $payload
      */
-    public function issue(Invoice $invoice, array $payload): CreditNote
+    public function issue(Invoice $invoice, array $payload, ?string $requestKey = null): CreditNote
     {
         $invoice->loadMissing(['company', 'draft.items']);
 
@@ -71,7 +71,7 @@ final class CreditNoteService
 
         // Nothing new is issued while the outcome of an earlier note is not known.
         $resend = null;
-        $lastAccepted = null;
+        $accepted = [];
         foreach ($invoice->creditNotes()->orderBy('created_at')->orderBy('id')->get() as $earlier) {
             if ($earlier->isUnverified()) {
                 $earlier = $this->verify($earlier);
@@ -80,7 +80,7 @@ final class CreditNoteService
                 $this->failPending($earlier);
             }
             if ($earlier->status === 'accepted') {
-                $lastAccepted = $earlier;
+                $accepted[] = $earlier;
             }
             // Too old a date and SUNAT would refuse it: the request goes as a new note.
             if ($earlier->isMissingAtSunat() && $this->isSameNote($earlier, $payload)
@@ -89,12 +89,20 @@ final class CreditNoteService
             }
         }
 
-        // Only the note in force answers for a repeated request: an earlier one may have been replaced since.
+        // The very same request, repeated: its note is the answer, however long ago and however it was accepted.
+        foreach ($requestKey === null ? [] : $accepted as $earlier) {
+            if ($earlier->request_key === $requestKey && $this->isSameNote($earlier, $payload)) {
+                return $earlier->load(['invoice', 'items']);
+            }
+        }
+
+        // For another request only the note in force counts, the last one accepted: an earlier one may have been replaced.
+        $lastAccepted = collect($accepted)->sortBy([['issued_at', 'asc'], ['id', 'asc']])->last();
         if ($lastAccepted?->recovered_at?->gt(now()->subMinutes(self::RECOVERED_MINUTES)) && $this->isSameNote($lastAccepted, $payload)) {
             return $lastAccepted->load(['invoice', 'items']);
         }
 
-        $creditNote = DB::transaction(function () use ($invoice, $payload, $requestedItems, $isFull, $isPaymentTerms, $amount, $resend): CreditNote {
+        $creditNote = DB::transaction(function () use ($invoice, $payload, $requestedItems, $isFull, $isPaymentTerms, $amount, $resend, $requestKey): CreditNote {
             $lockedInvoice = Invoice::query()->lockForUpdate()->findOrFail($invoice->id);
 
             // Another request may have started since the check above.
@@ -192,7 +200,7 @@ final class CreditNoteService
 
             // SUNAT does not have this same note: it goes again with its own number, never with a new one.
             if ($resend) {
-                $resend->update(['status' => 'processing', 'sunat_code' => null, 'sunat_message' => null, 'resent_at' => now()]);
+                $resend->update(['status' => 'processing', 'sunat_code' => null, 'sunat_message' => null, 'resent_at' => now(), 'request_key' => $requestKey]);
 
                 return $resend;
             }
@@ -216,6 +224,7 @@ final class CreditNoteService
                 'outstanding_amount' => $isPaymentTerms ? $payload['outstanding_amount'] : null,
                 'installments' => $isPaymentTerms ? array_values($payload['installments']) : null,
                 'status' => 'processing',
+                'request_key' => $requestKey,
             ]);
 
             foreach ($normalizedItems as $index => $normalized) {
